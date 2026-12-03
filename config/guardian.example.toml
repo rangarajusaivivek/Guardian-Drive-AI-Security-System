@@ -1,0 +1,93 @@
+# Guardian Drive configuration.
+# Copy to config/guardian.toml and edit. Secrets (password hash, alert tokens)
+# live in data/secrets.toml, which `guardian-drive set-password` creates.
+
+[system]
+# "auto"  -> real hardware on a Raspberry Pi, simulator everywhere else
+# "pi"    -> force real GPIO / Pi camera
+# "sim"   -> force the simulator (no hardware needed)
+hardware = "auto"
+data_dir = "data"
+log_level = "INFO"
+
+[camera]
+# "auto" | "picamera2" | "opencv" (USB / laptop webcam) | "synthetic" (generated test scene)
+backend = "auto"
+device = 0
+width = 640
+height = 480
+fps = 20
+rotate_180 = false
+
+[detector]
+# "auto" uses the TFLite model if present, otherwise falls back to motion detection.
+backend = "auto"
+model_path = "models/ssd_mobilenet_v2_coco_quant_postprocess.tflite"
+labels_path = "models/coco_labels.txt"
+min_confidence = 0.5
+threads = 4
+# Objects that matter for security. Everything else is ignored.
+watch_labels = ["person", "car", "motorcycle", "bicycle", "truck", "dog", "backpack", "handbag", "suitcase", "knife", "baseball bat"]
+# Run detection on every Nth frame (Pi 4 runs SSD-MobileNet at ~8-12 fps).
+every_n_frames = 2
+
+[threats]
+# Quiet hours: activity in this window is scored higher (24h clock, can wrap midnight).
+quiet_start = "22:00"
+quiet_end = "06:00"
+loiter_seconds = 20
+alert_threshold = 60        # threat score (0-100) that raises an alert
+alert_cooldown_seconds = 60  # per threat type
+tamper_enabled = true
+dangerous_labels = ["knife", "baseball bat"]
+
+# Restricted zones as polygons in normalised coordinates (0..1 of frame width/height).
+# Edit them from the dashboard, or here.
+[[threats.zones]]
+name = "Front door"
+points = [[0.55, 0.35], [0.95, 0.35], [0.95, 0.95], [0.55, 0.95]]
+
+[anomaly]
+# IsolationForest learns what "normal" activity looks like for this camera.
+enabled = true
+window_seconds = 60
+min_training_samples = 120
+contamination = 0.03
+
+[drive]
+max_speed = 0.8               # 0..1, server-side cap no client can exceed
+watchdog_ms = 500             # motors stop if no command arrives within this time
+obstacle_stop_cm = 25         # block forward motion closer than this
+# Motor driver pins (BCM numbering) - L298N or TB6612FNG.
+left_forward = 17
+left_backward = 27
+left_enable = 12              # hardware PWM pin
+right_forward = 23
+right_backward = 24
+right_enable = 13             # hardware PWM pin
+ultrasonic_trigger = 5
+ultrasonic_echo = 6
+# Patrol route: list of [command, seconds]. Commands: forward, backward, left, right, pause.
+patrol_route = [["forward", 3], ["pause", 4], ["right", 1.2], ["pause", 4], ["forward", 3], ["pause", 4], ["left", 1.2], ["pause", 4]]
+patrol_speed = 0.45
+
+[web]
+host = "0.0.0.0"
+port = 8443
+# TLS cert/key. Run scripts/gen_cert.sh to create a self-signed pair.
+tls_cert = "data/tls/cert.pem"
+tls_key = "data/tls/key.pem"
+# Allow plain HTTP only for local development. Never expose this to a network you don't trust.
+allow_insecure_http = false
+session_hours = 12
+max_login_attempts = 5
+lockout_minutes = 15
+stream_quality = 70
+
+[alerts]
+# Optional push notifications. Leave empty to disable.
+# ntfy.sh topic (free phone push): https://ntfy.sh
+ntfy_url = ""
+# Any JSON webhook (Discord, Slack, Home Assistant, n8n ...)
+webhook_url = ""
+attach_snapshot = true

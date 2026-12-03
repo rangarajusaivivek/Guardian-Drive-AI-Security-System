@@ -1,0 +1,165 @@
+{
+  "environment": {
+    "date": "2026-12-03",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cores": 2,
+    "python": "3.13.18",
+    "os": "Linux-6.18.44-fc-v1157-x86_64-with-glibc2.39",
+    "tflite_threads": 2,
+    "versions": {
+      "ai-edge-litert": "2.4.1",
+      "opencv-python-headless": "5.0.0.93",
+      "scikit-learn": "1.9.1",
+      "numpy": "2.5.3",
+      "gpiozero": "2.0.1.post3",
+      "fastapi": "0.165.0"
+    }
+  },
+  "ai": {
+    "detector_latency": {
+      "n": 300,
+      "mean": 11.2,
+      "median": 9.9,
+      "p95": 16.5,
+      "min": 9.4,
+      "max": 25.9,
+      "unit": "ms"
+    },
+    "persons_per_frame_mean": 5.69,
+    "track_ids": {
+      "baseline": 30,
+      "hysteresis": 23
+    },
+    "track_id_reduction_pct": 23.3
+  },
+  "pipeline": {
+    "pipeline_ms_per_frame": {
+      "n": 300,
+      "mean": 8.4,
+      "median": 8.3,
+      "p95": 14.1,
+      "min": 2.7,
+      "max": 15.9,
+      "unit": "ms"
+    },
+    "max_fps": 119.0,
+    "every_n_frames": 2,
+    "alerts_raised": 1
+  },
+  "zone": {
+    "time_to_alert": {
+      "n": 10,
+      "mean": 188.2,
+      "median": 202.5,
+      "p95": 205.5,
+      "min": 102.9,
+      "max": 205.5,
+      "unit": "ms"
+    },
+    "detected": "10/10"
+  },
+  "loiter": {
+    "loiter_seconds": 8.0,
+    "time_to_alert_s": {
+      "n": 5,
+      "mean": 8.09,
+      "median": 8.12,
+      "p95": 8.12,
+      "min": 8.02,
+      "max": 8.12,
+      "unit": "s"
+    },
+    "detected": "5/5"
+  },
+  "false_alarms": {
+    "walk_bys": 6,
+    "people_tracked": 7,
+    "alerts": 0,
+    "alert_kinds": []
+  },
+  "tamper": {
+    "sustain_required_s": 2.0,
+    "time_to_alert_s": {
+      "n": 8,
+      "mean": 2.1,
+      "median": 2.1,
+      "p95": 2.11,
+      "min": 2.06,
+      "max": 2.11,
+      "unit": "s"
+    },
+    "recovery_s": {
+      "n": 8,
+      "mean": 0.1,
+      "median": 0.1,
+      "p95": 0.11,
+      "min": 0.1,
+      "max": 0.11,
+      "unit": "s"
+    },
+    "detected": "8/8"
+  },
+  "drive": {
+    "watchdog_ms_configured": 500,
+    "watchdog_stop": {
+      "n": 20,
+      "mean": 503.8,
+      "median": 503.7,
+      "p95": 504.5,
+      "min": 502.1,
+      "max": 509.2,
+      "unit": "ms"
+    },
+    "estop": {
+      "n": 20,
+      "mean": 0.202,
+      "median": 0.184,
+      "p95": 0.3,
+      "min": 0.145,
+      "max": 0.367,
+      "unit": "ms"
+    },
+    "obstacle_stop": {
+      "n": 10,
+      "mean": 185.7,
+      "median": 197.0,
+      "p95": 201.7,
+      "min": 161.7,
+      "max": 201.7,
+      "unit": "ms"
+    },
+    "obstacle_reverse_allowed": "10/10"
+  },
+  "patrol": {
+    "time_to_alert": {
+      "n": 5,
+      "mean": 155.8,
+      "median": 164.1,
+      "p95": 172.8,
+      "min": 113.2,
+      "max": 172.8,
+      "unit": "ms"
+    },
+    "wheels_stopped_after_alert": {
+      "n": 5,
+      "mean": 11.1,
+      "median": 4.5,
+      "p95": 42.3,
+      "min": 1.4,
+      "max": 42.3,
+      "unit": "ms"
+    }
+  },
+  "pin_trace_watchdog_ms": 502.3,
+  "anomaly": {
+    "train_windows": 336,
+    "normal_test_windows": 72,
+    "false_positive_rate_pct": 2.8,
+    "recall_night_activity_pct": 75.0,
+    "recall_crowd_pct": 100.0,
+    "recall_long_dwell_pct": 20.0,
+    "recall_overall_pct": 65.0,
+    "precision_pct": 95.1
+  },
+  "tests": "52 passed in 12.07s"
+}

@@ -1,0 +1,43 @@
+[Unit]
+Description=Guardian Drive - AI security robot
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+SupplementaryGroups=video gpio
+# lgpio (gpiozero's Pi 5 backend) writes notify pipes into its working dir, so
+# point it at the writable data dir; config is passed by absolute path.
+WorkingDirectory=@APP_DIR@/data
+Environment=LG_WD=@APP_DIR@/data
+ExecStart=@APP_DIR@/.venv/bin/guardian-drive --config @APP_DIR@/config/guardian.toml run
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+# --- sandboxing: the service can only write its own data directory ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@APP_DIR@/data
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

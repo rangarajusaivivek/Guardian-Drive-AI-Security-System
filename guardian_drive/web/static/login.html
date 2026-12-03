@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guardian Drive - Sign in</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+</head>
+<body class="login-body">
+  <main class="login-card">
+    <div class="brand brand-lg">
+      <img src="/static/icon.svg" alt="" width="40" height="40">
+      <div>
+        <h1>Guardian Drive</h1>
+        <p class="muted">AI security robot</p>
+      </div>
+    </div>
+    <form id="login-form" autocomplete="on">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+      <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+      <p id="login-error" class="error" role="alert" hidden></p>
+    </form>
+    <p class="muted small">Connection is encrypted end to end when served over HTTPS. Failed attempts are rate-limited and logged.</p>
+  </main>
+  <script src="/static/login.js"></script>
+</body>
+</html>

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Guardian Drive</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img src="/static/icon.svg" alt="" width="28" height="28">
+    <h1>Guardian Drive</h1>
+    <span id="hw-chip" class="chip">connecting...</span>
+  </div>
+  <div class="topbar-right">
+    <span id="conn" class="dot dot-off" title="Connection"></span>
+    <button id="arm-btn" class="btn btn-arm" type="button">Armed</button>
+    <button id="logout-btn" class="btn btn-ghost" type="button">Sign out</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="col-main">
+    <div class="panel video-panel">
+      <div class="video-wrap" id="video-wrap">
+        <img id="video" alt="Live camera feed" src="/api/stream.mjpg">
+        <canvas id="zone-canvas"></canvas>
+      </div>
+      <div class="video-bar">
+        <span id="fps" class="muted">-- fps</span>
+        <span id="infer" class="muted">AI -- ms</span>
+        <span id="latency" class="muted">rtt -- ms</span>
+        <span class="spacer"></span>
+        <button id="zone-edit-btn" class="btn btn-ghost btn-sm" type="button">Edit zones</button>
+        <a id="snap-btn" class="btn btn-ghost btn-sm" href="/api/snapshot.jpg" download="guardian-snapshot.jpg">Snapshot</a>
+      </div>
+      <div id="zone-tools" class="zone-tools" hidden>
+        <span class="muted small">Click the video to place points.</span>
+        <input id="zone-name" type="text" maxlength="40" placeholder="Zone name" value="Restricted">
+        <button id="zone-finish" class="btn btn-sm" type="button">Finish zone</button>
+        <button id="zone-undo" class="btn btn-ghost btn-sm" type="button">Undo point</button>
+        <button id="zone-clear" class="btn btn-ghost btn-sm" type="button">Clear all</button>
+        <span class="spacer"></span>
+        <button id="zone-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+        <button id="zone-save" class="btn btn-primary btn-sm" type="button">Save zones</button>
+      </div>
+    </div>
+
+    <div class="panel drive-panel">
+      <div class="drive-left">
+        <div id="joystick" class="joystick" aria-label="Drive joystick">
+          <div id="stick" class="stick"></div>
+        </div>
+        <div class="dpad" aria-label="Drive buttons">
+          <button data-dir="forward" class="btn pad pad-up" type="button" aria-label="Forward">&#9650;</button>
+          <button data-dir="left" class="btn pad pad-left" type="button" aria-label="Left">&#9664;</button>
+          <button data-dir="right" class="btn pad pad-right" type="button" aria-label="Right">&#9654;</button>
+          <button data-dir="backward" class="btn pad pad-down" type="button" aria-label="Back">&#9660;</button>
+        </div>
+      </div>
+      <div class="drive-right">
+        <label for="speed">Speed <span id="speed-val">60%</span></label>
+        <input id="speed" type="range" min="20" max="100" value="60">
+        <p class="muted small">Keyboard: W A S D or arrow keys. Space = stop.</p>
+        <div class="drive-stats">
+          <div><span class="muted small">Distance</span><strong id="distance">--</strong></div>
+          <div><span class="muted small">Motors</span><strong id="motors">0 / 0</strong></div>
+          <div><span class="muted small">Watchdog stops</span><strong id="wd">0</strong></div>
+        </div>
+        <div class="drive-buttons">
+          <button id="patrol-btn" class="btn" type="button">Start patrol</button>
+          <button id="estop-btn" class="btn btn-danger" type="button">EMERGENCY STOP</button>
+        </div>
+        <p id="drive-msg" class="small warn" hidden></p>
+      </div>
+    </div>
+  </section>
+
+  <aside class="col-side">
+    <div class="panel">
+      <h2>Threat level</h2>
+      <div class="gauge"><div id="gauge-fill" class="gauge-fill"></div></div>
+      <div class="gauge-row"><strong id="level">0</strong><span id="level-label" class="muted">Clear</span></div>
+      <ul id="active-threats" class="threat-list"></ul>
+    </div>
+
+    <div class="panel">
+      <h2>AI engine</h2>
+      <dl class="kv">
+        <dt>Detector</dt><dd id="detector">--</dd>
+        <dt>Camera</dt><dd id="camera">--</dd>
+        <dt>Objects</dt><dd id="objects">none</dd>
+        <dt>Anomaly model</dt><dd id="anomaly">--</dd>
+      </dl>
+      <div class="progress" id="anomaly-progress-wrap"><div id="anomaly-progress" class="progress-fill"></div></div>
+    </div>
+
+    <div class="panel" id="sim-panel" hidden>
+      <h2>Simulator</h2>
+      <p class="muted small">No hardware detected - test scenarios here.</p>
+      <div class="sim-grid">
+        <button data-sim="intruder" class="btn btn-sm" type="button">Intruder in zone</button>
+        <button data-sim="spawn" class="btn btn-sm" type="button">Walk-by</button>
+        <button data-sim="cover" class="btn btn-sm" type="button">Cover camera</button>
+        <button data-sim="obstacle" class="btn btn-sm" type="button">Toggle obstacle</button>
+        <button data-sim="clear" class="btn btn-ghost btn-sm" type="button">Clear scene</button>
+      </div>
+    </div>
+
+    <div class="panel events-panel">
+      <div class="panel-head">
+        <h2>Alerts</h2>
+        <span id="unack" class="chip">0 new</span>
+      </div>
+      <ul id="events" class="events"></ul>
+      <button id="more-events" class="btn btn-ghost btn-sm btn-block" type="button" hidden>Load more</button>
+    </div>
+
+    <details class="panel">
+      <summary>Audit log</summary>
+      <ul id="audit" class="audit"></ul>
+    </details>
+  </aside>
+</main>
+
+<div id="viewer" class="viewer" hidden>
+  <figure>
+    <img id="viewer-img" alt="Alert snapshot">
+    <figcaption id="viewer-cap"></figcaption>
+  </figure>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

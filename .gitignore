@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+
+# Runtime data: events, snapshots, secrets, TLS keys, learned anomaly model
+data/
+# Downloaded AI model (guardian-drive download-model)
+models/*.tflite
+models/*.txt
+# Local config (may contain alert URLs)
+config/guardian.toml
+
+# Benchmark input video (downloaded by benchmarks/run_results.py)
+benchmarks/data/

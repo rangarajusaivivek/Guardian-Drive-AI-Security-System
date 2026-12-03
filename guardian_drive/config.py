@@ -1,0 +1,191 @@
+"""Configuration loading.
+
+Settings come from a TOML file (config/guardian.toml) layered over the defaults
+below. Secrets (password hash, alert tokens) are kept separately in
+<data_dir>/secrets.toml so the main config can be committed or shared safely.
+"""
+from __future__ import annotations
+
+import copy
+import os
+import platform
+import tomllib
+from dataclasses import dataclass, field, fields, is_dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass
+class SystemConfig:
+    hardware: str = "auto"
+    data_dir: str = "data"
+    log_level: str = "INFO"
+
+
+@dataclass
+class CameraConfig:
+    backend: str = "auto"
+    device: int = 0
+    width: int = 640
+    height: int = 480
+    fps: int = 20
+    rotate_180: bool = False
+
+
+@dataclass
+class DetectorConfig:
+    backend: str = "auto"
+    model_path: str = "models/ssd_mobilenet_v2_coco_quant_postprocess.tflite"
+    labels_path: str = "models/coco_labels.txt"
+    min_confidence: float = 0.5
+    threads: int = 4
+    watch_labels: list[str] = field(default_factory=lambda: [
+        "person", "car", "motorcycle", "bicycle", "truck", "dog",
+        "backpack", "handbag", "suitcase", "knife", "baseball bat",
+    ])
+    every_n_frames: int = 2
+
+
+@dataclass
+class ZoneConfig:
+    name: str = "Zone"
+    points: list[list[float]] = field(default_factory=list)
+
+
+@dataclass
+class ThreatConfig:
+    quiet_start: str = "22:00"
+    quiet_end: str = "06:00"
+    loiter_seconds: float = 20
+    alert_threshold: int = 60
+    alert_cooldown_seconds: float = 60
+    tamper_enabled: bool = True
+    dangerous_labels: list[str] = field(default_factory=lambda: ["knife", "baseball bat"])
+    zones: list[ZoneConfig] = field(default_factory=list)
+
+
+@dataclass
+class AnomalyConfig:
+    enabled: bool = True
+    window_seconds: float = 60
+    min_training_samples: int = 120
+    contamination: float = 0.03
+
+
+@dataclass
+class DriveConfig:
+    max_speed: float = 0.8
+    watchdog_ms: int = 500
+    obstacle_stop_cm: float = 25
+    left_forward: int = 17
+    left_backward: int = 27
+    left_enable: int = 12
+    right_forward: int = 23
+    right_backward: int = 24
+    right_enable: int = 13
+    ultrasonic_trigger: int = 5
+    ultrasonic_echo: int = 6
+    patrol_route: list[list[Any]] = field(default_factory=lambda: [
+        ["forward", 3], ["pause", 4], ["right", 1.2], ["pause", 4],
+    ])
+    patrol_speed: float = 0.45
+
+
+@dataclass
+class WebConfig:
+    host: str = "0.0.0.0"
+    port: int = 8443
+    tls_cert: str = "data/tls/cert.pem"
+    tls_key: str = "data/tls/key.pem"
+    allow_insecure_http: bool = False
+    session_hours: float = 12
+    max_login_attempts: int = 5
+    lockout_minutes: float = 15
+    stream_quality: int = 70
+
+
+@dataclass
+class AlertConfig:
+    ntfy_url: str = ""
+    webhook_url: str = ""
+    attach_snapshot: bool = True
+
+
+@dataclass
+class Config:
+    system: SystemConfig = field(default_factory=SystemConfig)
+    camera: CameraConfig = field(default_factory=CameraConfig)
+    detector: DetectorConfig = field(default_factory=DetectorConfig)
+    threats: ThreatConfig = field(default_factory=ThreatConfig)
+    anomaly: AnomalyConfig = field(default_factory=AnomalyConfig)
+    drive: DriveConfig = field(default_factory=DriveConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    alerts: AlertConfig = field(default_factory=AlertConfig)
+    # Directory the config file was loaded from; relative paths resolve against it.
+    base_dir: Path = field(default_factory=Path.cwd)
+
+    def path(self, value: str) -> Path:
+        """Resolve a (possibly relative) path from the config against base_dir."""
+        p = Path(value).expanduser()
+        return p if p.is_absolute() else (self.base_dir / p)
+
+    @property
+    def data_path(self) -> Path:
+        p = self.path(self.system.data_dir)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+
+def _build(cls, data: dict[str, Any]):
+    """Build a dataclass from a dict, ignoring unknown keys and recursing."""
+    obj = cls()
+    for f in fields(cls):
+        if f.name not in data:
+            continue
+        value = data[f.name]
+        current = getattr(obj, f.name)
+        if is_dataclass(current) and isinstance(value, dict):
+            value = _build(type(current), value)
+        elif f.name == "zones" and isinstance(value, list):
+            value = [_build(ZoneConfig, z) for z in value if isinstance(z, dict)]
+        setattr(obj, f.name, value)
+    return obj
+
+
+def load_config(path: str | os.PathLike | None = None) -> Config:
+    """Load config from `path`, $GUARDIAN_CONFIG, or config/guardian.toml.
+
+    A missing file is not an error: defaults are used (handy for a first run).
+    """
+    candidates = [path, os.environ.get("GUARDIAN_CONFIG"), "config/guardian.toml"]
+    for c in candidates:
+        if c and Path(c).is_file():
+            cfg_path = Path(c).resolve()
+            with open(cfg_path, "rb") as fh:
+                raw = tomllib.load(fh)
+            cfg = _build(Config, raw)
+            # Project root = parent of the config/ directory.
+            cfg.base_dir = cfg_path.parent.parent if cfg_path.parent.name == "config" else cfg_path.parent
+            return cfg
+    return Config()
+
+
+def is_raspberry_pi() -> bool:
+    try:
+        model = Path("/proc/device-tree/model").read_text(errors="ignore")
+        return "Raspberry Pi" in model
+    except OSError:
+        return platform.machine() in ("armv7l",) and Path("/dev/gpiomem").exists()
+
+
+def use_real_hardware(cfg: Config) -> bool:
+    mode = cfg.system.hardware.lower()
+    if mode == "pi":
+        return True
+    if mode == "sim":
+        return False
+    return is_raspberry_pi()
+
+
+def config_copy(cfg: Config) -> Config:
+    return copy.deepcopy(cfg)
