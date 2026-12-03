@@ -77,4 +77,6 @@ class LegacyRobot:
 
     def stop(self) -> None:
         if self._loop:
+            if self._server is not None:
+                self._loop.call_soon_threadsafe(self._server.close)
             self._loop.call_soon_threadsafe(self._loop.stop)

@@ -78,8 +78,10 @@ class GuardianTarget:
         self.port = sock.getsockname()[1]
         sock.close()
         self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="critical",
-                                                    ssl_certfile=str(cert), ssl_keyfile=str(key)))
-        threading.Thread(target=self.server.run, daemon=True).start()
+                                                    ssl_certfile=str(cert), ssl_keyfile=str(key),
+                                                    loop="asyncio"))  # plain asyncio: predictable in a thread
+        self._thread = threading.Thread(target=self.server.run, daemon=True)
+        self._thread.start()
         for _ in range(100):
             if self.server.started:
                 break
@@ -109,6 +111,7 @@ class GuardianTarget:
 
     def stop(self) -> None:
         self.server.should_exit = True
+        self._thread.join(timeout=5)  # let uvicorn close its loop before the interpreter tears down
         self.guardian.stop()
 
 

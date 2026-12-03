@@ -17,6 +17,7 @@ import argparse
 import getpass
 import ipaddress
 import logging
+import os
 import secrets as pysecrets
 import socket
 import sys
@@ -225,7 +226,12 @@ def cmd_evidence(cfg: Config, args) -> int:
 # --------------------------------------------------------------------------- range
 def cmd_range(cfg: Config, args) -> int:
     from .range.scorecard import main as scorecard_main
-    return scorecard_main(markdown_out=args.report)
+    rc = scorecard_main(markdown_out=args.report)
+    # The lab ran two servers and the vision stack in background threads; skip interpreter
+    # teardown of native libraries (seen as a segfault at exit on CI with uvloop installed).
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(rc)
 
 
 # --------------------------------------------------------------------------- train-anomaly
