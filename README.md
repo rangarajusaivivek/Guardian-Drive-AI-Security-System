@@ -95,7 +95,7 @@ guardian-drive evidence verify                # check the signed evidence chain
 guardian-drive link-camera porch --place front_door   # v4: let a fixed camera dispatch the robot
 guardian-drive puf evaluate                   # v4: PUF reliability / uniqueness metrics
 docker compose up --build                     # the whole thing in a container
-python -m pytest                              # 104 tests
+python -m pytest                              # 105 tests
 ```
 
 ![Simulator mode](docs/images/simulator.jpg)
@@ -233,7 +233,7 @@ guardian_drive/
   vision/            TFLite detector (+ Edge TPU), motion, tracker, tamper, posture, learned fall model (v3)
   security/          threat engine, zones, anomaly model; v4 PUF identity, federated learning
   web/               FastAPI app, auth, TOTP 2FA, static dashboard (vanilla JS, strict CSP)
-tests/               104 tests
+tests/               105 tests
 benchmarks/          run_results.py (docs/RESULTS.md) + fall, sound, navigation, PUF, federated, robustness
 models/              fall_gbm.json, glass_gbm.json (v3, JSON - no pickle); detection models are downloaded
 scripts/install.sh   one-shot Raspberry Pi installer

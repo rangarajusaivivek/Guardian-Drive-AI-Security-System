@@ -91,7 +91,10 @@ class GuardianTarget:
     def client(self):
         import httpx
         # Pin the lab's own self-signed certificate: TLS is verified, not switched off.
-        return httpx.Client(base_url=self.base, verify=ssl.create_default_context(cafile=str(self.cert)), timeout=5)
+        # trust_env=False: the lab only talks to 127.0.0.1, so ignore HTTP(S)_PROXY / ALL_PROXY,
+        # which would otherwise route (or break) localhost traffic on machines with a proxy set.
+        return httpx.Client(base_url=self.base, verify=ssl.create_default_context(cafile=str(self.cert)),
+                            timeout=5, trust_env=False)
 
     def login(self, c) -> str:
         r = c.post("/api/login", json={"password": LAB_PASSWORD})

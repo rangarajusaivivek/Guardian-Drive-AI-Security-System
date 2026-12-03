@@ -383,3 +383,12 @@ def test_track_split_mid_fall_keeps_history():
     b = Detection("person", 0.9, (0.39, 0.32, 0.49, 0.9), track_id=7)
     st = fd.update(FRAME, [b], 0.4)
     assert 7 in st and 1 not in st and len(st[7].history) == 2
+
+
+def test_attack_lab_ignores_proxy_settings(monkeypatch):
+    """The lab talks only to 127.0.0.1; a machine-wide proxy must not break it."""
+    from guardian_drive.range.scorecard import run_attacks
+    monkeypatch.setenv("ALL_PROXY", "socks5://10.255.255.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://10.255.255.1:9")
+    results = run_attacks()
+    assert len(results) == 7 and not any(r.guardian_compromised for r in results)

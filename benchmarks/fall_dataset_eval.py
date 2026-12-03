@@ -1,6 +1,7 @@
 """Evaluate Guardian Drive's care mode on the GMDCSA-24 fall dataset (real videos).
 
-GMDCSA-24 (MIT licence): 81 fall clips and 79 activities-of-daily-living clips, 4 subjects,
+GMDCSA-24 (MIT licence): 160 clips, 4 subjects. The paper's abstract says 81 falls / 79 ADL; the
+release's clip labels used here give 79 falls and 81 activities of daily living. 4 subjects,
 3 homes, laptop webcam. Hard negatives include lying down on a bed, sleeping, picking things
 up and push-ups.  https://github.com/ekramalam/GMDCSA24-A-Dataset-for-Human-Fall-Detection-in-Videos
 Cite: E. Alam, A. Sufian, P. Dutta, M. Leo, I. A. Hameed, "GMDCSA-24: A dataset for human fall
