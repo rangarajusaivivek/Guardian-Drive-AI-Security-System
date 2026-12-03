@@ -6,6 +6,10 @@
     guardian-drive gen-cert         create a self-signed TLS certificate
     guardian-drive train-anomaly    (re)train the activity anomaly model now
     guardian-drive selftest         check camera, model, motors and sensors
+    guardian-drive setup-2fa        enable TOTP two-factor login (v2)
+    guardian-drive evidence verify  check the signed evidence chain (v2)
+    guardian-drive evidence export  bundle evidence + standalone verifier (v2)
+    guardian-drive range            run the legacy-vs-Guardian attack lab (v2)
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ MODEL_BASE = "https://raw.githubusercontent.com/google-coral/test_data/master/"
 MODEL_FILES = {
     "ssd_mobilenet_v2_coco_quant_postprocess.tflite": 5_000_000,  # expected minimum size in bytes
     "coco_labels.txt": 500,
+    "movenet_single_pose_lightning_ptq.tflite": 2_000_000,  # v2 pose model (fall detection)
 }
 
 
@@ -89,7 +94,9 @@ def cmd_download_model(cfg: Config, args) -> int:
         url = MODEL_BASE + name
         print(f"  ->  {url}")
         tmp = target.with_suffix(target.suffix + ".part")
-        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as fh:
+        if not url.startswith("https://"):
+            raise ValueError("model URLs must be https")
+        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as fh:  # nosec B310
             while chunk := r.read(1 << 16):
                 fh.write(chunk)
         if tmp.stat().st_size < min_size:
@@ -150,6 +157,75 @@ def generate_cert(cert_path: Path, key_path: Path, days: int = 825) -> None:
 def cmd_gen_cert(cfg: Config, args) -> int:
     generate_cert(cfg.path(cfg.web.tls_cert), cfg.path(cfg.web.tls_key))
     return 0
+
+
+# --------------------------------------------------------------------------- setup-2fa
+def cmd_setup_2fa(cfg: Config, args) -> int:
+    from .web.auth import load_secrets, save_secrets
+    from .web.totp import new_secret, now_code, provisioning_uri
+
+    path = secrets_path(cfg)
+    data = load_secrets(path)
+    if args.disable:
+        data.pop("totp_secret", None)
+        save_secrets(path, data)
+        print("Two-factor login disabled. Restart the service.")
+        return 0
+    secret = new_secret()
+    uri = provisioning_uri(secret)
+    print("\nScan this in your authenticator app (Google Authenticator, Authy, 1Password, Bitwarden ...):\n")
+    try:
+        import qrcode  # optional: pip install qrcode
+        qr = qrcode.QRCode(border=1)
+        qr.add_data(uri)
+        qr.print_ascii(invert=True)
+    except ImportError:
+        print("  (pip install qrcode to show a QR code here)")
+    print(f"\nOr enter this key manually: {secret}\n")
+    code = input("Type the 6-digit code your app shows to confirm: ").strip()
+    from .web.totp import TotpVerifier
+    if not TotpVerifier(secret).verify(code):
+        print(f"That code didn't match (expected something like {now_code(secret)[:2]}...). Nothing changed.")
+        return 1
+    data["totp_secret"] = secret
+    save_secrets(path, data)
+    print("Two-factor login enabled. Restart the service; every sign-in now needs a code.")
+    return 0
+
+
+# --------------------------------------------------------------------------- evidence
+def cmd_evidence(cfg: Config, args) -> int:
+    from .storage import EventStore
+
+    store = EventStore(cfg.data_path, cfg.evidence.retention_days, cfg.evidence.encrypt)
+    try:
+        if args.action == "verify":
+            r = store.chain.verify()
+            print(f"{'OK' if r.ok else 'TAMPERING DETECTED'}: {r.problem}\n  entries: {r.entries}  files checked: "
+                  f"{r.files_checked}  signing key: {r.public_key_fingerprint}"
+                  + (f"\n  first bad entry: #{r.first_bad_seq}" if r.first_bad_seq else ""))
+            return 0 if r.ok else 2
+        if args.action == "export":
+            out = Path(args.output or f"guardian-evidence-{time.strftime('%Y%m%d-%H%M%S')}.zip")
+            store.chain.export(out, store)
+            print(f"Evidence bundle written to {out} - verify anywhere with: python verify_evidence.py")
+            return 0
+        if args.action == "clip2mp4":
+            from .evidence import clip_to_mp4
+            src = Path(args.file)
+            blob = store.vault.read(src) if src.suffix == ".enc" else src.read_bytes()
+            out = clip_to_mp4(blob, Path(args.output or src.name.split(".gdclip")[0] + ".mp4"))
+            print(f"Wrote {out}")
+            return 0
+    finally:
+        store.close()
+    return 1
+
+
+# --------------------------------------------------------------------------- range
+def cmd_range(cfg: Config, args) -> int:
+    from .range.scorecard import main as scorecard_main
+    return scorecard_main(markdown_out=args.report)
 
 
 # --------------------------------------------------------------------------- train-anomaly
@@ -248,7 +324,7 @@ def cmd_run(cfg: Config, args) -> int:
     guardian = Guardian(cfg, secrets, real_hardware=True if hil else None, hil=hil).start()
     app = create_app(guardian, cfg, secrets, tls=not insecure)
     scheme = "http" if insecure else "https"
-    shown = "localhost" if cfg.web.host in ("0.0.0.0", "::") else cfg.web.host
+    shown = "localhost" if cfg.web.host in ("0.0.0.0", "::") else cfg.web.host  # nosec B104
     print(f"\n  Guardian Drive dashboard: {scheme}://{shown}:{cfg.web.port}"
           + "".join(f"\n                            {scheme}://{ip}:{cfg.web.port}"
                     for ip in _local_ips() if ip != "127.0.0.1") + "\n", flush=True)
@@ -277,6 +353,14 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--insecure-http", action="store_true", help="serve plain HTTP (local testing only)")
 
     sub.add_parser("set-password", help="set the dashboard password")
+    tf = sub.add_parser("setup-2fa", help="enable two-factor (TOTP) login")
+    tf.add_argument("--disable", action="store_true")
+    ev = sub.add_parser("evidence", help="verify or export the signed evidence chain")
+    ev.add_argument("action", choices=["verify", "export", "clip2mp4"])
+    ev.add_argument("file", nargs="?", help="clip file for clip2mp4")
+    ev.add_argument("-o", "--output")
+    rg = sub.add_parser("range", help="attack lab: legacy ESP8266 design vs Guardian Drive (localhost only)")
+    rg.add_argument("--report", help="also write the scorecard as Markdown to this file")
     d = sub.add_parser("download-model", help="download the AI detection model")
     d.add_argument("--force", action="store_true")
     sub.add_parser("gen-cert", help="generate a self-signed TLS certificate")
@@ -290,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "run": cmd_run, "set-password": cmd_set_password, "download-model": cmd_download_model,
         "gen-cert": cmd_gen_cert, "train-anomaly": cmd_train_anomaly, "selftest": cmd_selftest,
+        "setup-2fa": cmd_setup_2fa, "evidence": cmd_evidence, "range": cmd_range,
     }
     if args.cmd is None:
         p.print_help()

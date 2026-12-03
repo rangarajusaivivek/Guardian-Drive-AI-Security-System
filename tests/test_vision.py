@@ -119,3 +119,15 @@ def test_real_model_finds_a_person():
     else:
         assert d.detect(np.zeros((480, 640, 3), np.uint8)) == []
     assert d.last_ms > 0
+
+
+def test_falling_person_keeps_identity():
+    # Regression (found while building care mode): the box changes shape completely in a fall,
+    # which used to create a new track and hide the upright->lying transition.
+    t = Tracker()
+    standing = det(0.4, 0.3, w=0.08, h=0.6)
+    t.update([standing], now=0)
+    t.update([det(0.4, 0.3, w=0.08, h=0.6)], now=0.1)
+    lying = Detection("person", 0.9, (0.3, 0.75, 0.62, 0.9))
+    t.update([lying], now=0.2)
+    assert lying.track_id == standing.track_id

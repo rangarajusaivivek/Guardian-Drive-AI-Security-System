@@ -34,10 +34,11 @@
         <span id="latency" class="muted">rtt -- ms</span>
         <span class="spacer"></span>
         <button id="zone-edit-btn" class="btn btn-ghost btn-sm" type="button">Edit zones</button>
+        <button id="mask-edit-btn" class="btn btn-ghost btn-sm" type="button">Privacy masks</button>
         <a id="snap-btn" class="btn btn-ghost btn-sm" href="/api/snapshot.jpg" download="guardian-snapshot.jpg">Snapshot</a>
       </div>
       <div id="zone-tools" class="zone-tools" hidden>
-        <span class="muted small">Click the video to place points.</span>
+        <span class="muted small" id="zone-hint">Click the video to place points.</span>
         <input id="zone-name" type="text" maxlength="40" placeholder="Zone name" value="Restricted">
         <button id="zone-finish" class="btn btn-sm" type="button">Finish zone</button>
         <button id="zone-undo" class="btn btn-ghost btn-sm" type="button">Undo point</button>
@@ -86,6 +87,12 @@
       <ul id="active-threats" class="threat-list"></ul>
     </div>
 
+    <div class="panel" id="care-panel">
+      <h2>Care mode</h2>
+      <p id="care-status" class="care-status">Watching for falls</p>
+      <ul id="care-list" class="threat-list"></ul>
+    </div>
+
     <div class="panel">
       <h2>AI engine</h2>
       <dl class="kv">
@@ -105,6 +112,7 @@
         <button data-sim="spawn" class="btn btn-sm" type="button">Walk-by</button>
         <button data-sim="cover" class="btn btn-sm" type="button">Cover camera</button>
         <button data-sim="obstacle" class="btn btn-sm" type="button">Toggle obstacle</button>
+        <button data-sim="fall" class="btn btn-sm" type="button">Person falls</button>
         <button data-sim="clear" class="btn btn-ghost btn-sm" type="button">Clear scene</button>
       </div>
     </div>
@@ -116,6 +124,28 @@
       </div>
       <ul id="events" class="events"></ul>
       <button id="more-events" class="btn btn-ghost btn-sm btn-block" type="button" hidden>Load more</button>
+    </div>
+
+    <div class="panel">
+      <h2>Privacy &amp; evidence</h2>
+      <label for="blur-select" class="small muted">Blur people</label>
+      <select id="blur-select" class="select">
+        <option value="off">Off</option>
+        <option value="stream">In live view (unless a threat is active)</option>
+        <option value="everywhere">Everywhere, including evidence</option>
+      </select>
+      <dl class="kv kv-tight">
+        <dt>Privacy masks</dt><dd id="mask-count">0</dd>
+        <dt>Storage</dt><dd id="ev-enc">--</dd>
+        <dt>Evidence chain</dt><dd id="ev-entries">--</dd>
+        <dt>Head hash</dt><dd id="ev-head" class="mono">--</dd>
+        <dt>Signing key</dt><dd id="ev-key" class="mono">--</dd>
+      </dl>
+      <div class="drive-buttons">
+        <button id="ev-verify" class="btn btn-sm" type="button">Verify chain</button>
+        <button id="ev-export" class="btn btn-ghost btn-sm" type="button">Export evidence</button>
+      </div>
+      <p id="ev-result" class="small" hidden></p>
     </div>
 
     <details class="panel">

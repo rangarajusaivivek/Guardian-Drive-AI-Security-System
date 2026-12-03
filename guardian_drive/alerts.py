@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-from pathlib import Path
 
 log = logging.getLogger(__name__)
 
@@ -33,7 +32,8 @@ class Notifier:
             log.info("Alerts enabled: %s", ", ".join(
                 n for n, v in (("ntfy", cfg.ntfy_url), ("webhook", cfg.webhook_url)) if v))
 
-    def notify(self, threat, event_id: int, snapshot: Path | None = None) -> None:
+    def notify(self, threat, event_id: int, snapshot: tuple[str, bytes] | None = None) -> None:
+        """snapshot: (file name, decrypted JPEG bytes) or None."""
         if not self.enabled:
             return
         try:
@@ -66,10 +66,11 @@ class Notifier:
         token = self.secrets.get("ntfy_token")
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        if snapshot and self.cfg.attach_snapshot and snapshot.is_file():
+        if snapshot and self.cfg.attach_snapshot:
+            name, data = snapshot
             headers["Message"] = threat.message
-            headers["Filename"] = snapshot.name
-            r = client.put(self.cfg.ntfy_url, content=snapshot.read_bytes(), headers=headers)
+            headers["Filename"] = name.replace(".enc", "")
+            r = client.put(self.cfg.ntfy_url, content=data, headers=headers)
         else:
             r = client.post(self.cfg.ntfy_url, content=threat.message.encode(), headers=headers)
         r.raise_for_status()

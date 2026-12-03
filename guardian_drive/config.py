@@ -93,7 +93,8 @@ class DriveConfig:
 
 @dataclass
 class WebConfig:
-    host: str = "0.0.0.0"
+    # Reachable on the LAN / tailnet by design (bandit B104 reviewed).
+    host: str = "0.0.0.0"  # nosec B104
     port: int = 8443
     tls_cert: str = "data/tls/cert.pem"
     tls_key: str = "data/tls/key.pem"
@@ -102,6 +103,36 @@ class WebConfig:
     max_login_attempts: int = 5
     lockout_minutes: float = 15
     stream_quality: int = 70
+
+
+@dataclass
+class CareConfig:
+    """v2: fall / person-down detection for people living alone."""
+    enabled: bool = True
+    pose_model_path: str = "models/movenet_single_pose_lightning_ptq.tflite"
+    down_seconds: float = 15
+    fall_window_seconds: float = 2.0
+    lying_angle: float = 55
+    alert_when_disarmed: bool = True
+
+
+@dataclass
+class PrivacyConfig:
+    """v2: privacy by design."""
+    # "off" | "stream" (live view blurred unless a threat is active) | "everywhere" (also stored evidence)
+    blur_people: str = "off"
+    # Polygons (normalised) blacked out before anything else - never analysed, streamed or stored.
+    masks: list[ZoneConfig] = field(default_factory=list)
+
+
+@dataclass
+class EvidenceConfig:
+    """v2: signed, tamper-evident, encrypted evidence."""
+    encrypt: bool = True
+    clips: bool = True
+    clip_seconds_before: float = 5
+    clip_seconds_after: float = 5
+    retention_days: int = 30
 
 
 @dataclass
@@ -121,6 +152,9 @@ class Config:
     drive: DriveConfig = field(default_factory=DriveConfig)
     web: WebConfig = field(default_factory=WebConfig)
     alerts: AlertConfig = field(default_factory=AlertConfig)
+    care: CareConfig = field(default_factory=CareConfig)
+    privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
     # Directory the config file was loaded from; relative paths resolve against it.
     base_dir: Path = field(default_factory=Path.cwd)
 
@@ -146,7 +180,7 @@ def _build(cls, data: dict[str, Any]):
         current = getattr(obj, f.name)
         if is_dataclass(current) and isinstance(value, dict):
             value = _build(type(current), value)
-        elif f.name == "zones" and isinstance(value, list):
+        elif f.name in ("zones", "masks") and isinstance(value, list):
             value = [_build(ZoneConfig, z) for z in value if isinstance(z, dict)]
         setattr(obj, f.name, value)
     return obj

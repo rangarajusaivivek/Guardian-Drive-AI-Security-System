@@ -1,0 +1,12 @@
+services:
+  guardian-drive:
+    build: .
+    image: guardian-drive:latest
+    ports:
+      - "8443:8443"
+    volumes:
+      - gd-data:/app/data   # events, encrypted evidence, keys, learned anomaly model
+    restart: unless-stopped
+
+volumes:
+  gd-data:

@@ -151,3 +151,14 @@ details.panel summary { cursor: pointer; color: var(--muted); font-size: 12px; t
 .login-card form { margin: 22px 0 14px; display: flex; flex-direction: column; gap: 10px; }
 .login-card input { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 10px 12px; font: inherit; }
 [hidden] { display: none !important; }
+
+/* v2 */
+.select { width: 100%; margin: 4px 0 10px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+.kv-tight { margin-top: 4px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+.care-status { margin: 0 0 6px; font-weight: 600; }
+.care-status.alarm { color: var(--crit); animation: pulse 1s infinite; }
+.ok-text { color: var(--ok); }
+.bad-text { color: var(--crit); }
+.event-meta .clip-btn { margin-left: 0; }
+.login-card input[hidden], .login-card label[hidden] { display: none; }

@@ -35,7 +35,7 @@ The 2017-era project this replaces was an Arduino Uno plus an ESP8266 running AT
 | Risk | Control | Where |
 |---|---|---|
 | Eavesdropping, tampering in transit (O3) | TLS on by default; a self-signed ECDSA P-256 certificate is generated on first run with SANs for hostname, `.local` and LAN IPs; its fingerprint is printed so you can verify it; HSTS. Plain HTTP needs an explicit `--insecure-http` flag and logs a warning. | `__main__.py: generate_cert`, `web/app.py` |
-| Unauthorised control (O1, A1) | Password login; scrypt (N=2^14, r=8, p=1, 16-byte salt); constant-time compare; minimum 10 characters. First run creates a random password, shown once. | `web/auth.py` |
+| Unauthorised control (O1, A1) | Password login (plus optional TOTP 2FA in v2); scrypt (N=2^14, r=8, p=1, 16-byte salt); constant-time compare; minimum 10 characters. First run creates a random password, shown once. | `web/auth.py` |
 | Brute force (A1, A3) | Per-IP lockout after 5 failures in 15 min, plus a 0.5 s delay on every failure. Failures are audit-logged. | `LoginLimiter` |
 | Session theft | 256-bit random tokens; only SHA-256 hashes are stored server-side; cookie is `HttpOnly`, `Secure`, `SameSite=Strict`; 12 h expiry; logout revokes server-side. | `SessionStore` |
 | CSRF (O2, A2) | All state changes are POST/PUT requiring an `X-CSRF-Token` header tied to the session. A cross-site page can't read it or set custom headers. SameSite=Strict adds a second layer. | `csrf_session` |
@@ -54,6 +54,22 @@ The 2017-era project this replaces was an Arduino Uno plus an ESP8266 running AT
 | Host compromise blast radius | The systemd sandbox can write only to `data/`; it has no capabilities, `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=read-only`, restricted address families, and `UMask=0077`. | `deploy/guardian-drive.service` |
 | Repudiation | Audit log of logins, failed logins, logouts, arm/disarm, zone edits, e-stops, patrols, acknowledgements and control takeovers, with the client IP. | `storage.audit` |
 | Alert spoofing to your webhook | Optional HMAC-SHA256 signature (`X-Guardian-Signature`) using `webhook_secret`. | `alerts.py` |
+
+### v2 additions
+
+| Risk | Control | Where |
+|---|---|---|
+| Stolen or phished password | Optional TOTP second factor (RFC 6238, 6 digits, plus or minus one step of drift). Each code works once (replay protection). The error never says which factor was wrong. | `web/totp.py`, `guardian-drive setup-2fa` |
+| Evidence edited, deleted or swapped after an incident | Append-only hash chain over every alert, clip, audit action and retention purge. Each entry's hash covers the previous hash, the canonical entry and the SHA-256 of its files, and is signed with an Ed25519 key that never leaves the robot. `evidence verify` pinpoints the first bad entry. | `evidence.py` |
+| Disputed evidence (chain of custody) | `evidence export` bundles entries, files, the public key and a standalone verifier, so anyone can check it without trusting the robot | `EvidenceChain.export` |
+| Footage readable from copies or backups of `data/` | AES-256-GCM per file; the file name is bound as associated data, so renaming or swapping files fails authentication | `evidence.Vault` |
+| Over-collection (privacy) | Privacy masks are applied before analysis, streaming and storage; optional person blurring; 30-day retention, with the purge itself recorded in the chain | `pipeline._apply_masks`, `annotate` |
+| Security regressions | CI fails if the attack lab compromises Guardian Drive. bandit (high severity) and pip-audit run on every push. | `.github/workflows/ci.yml` |
+
+**Honest limits of v2:**
+- If the storage key sits on the same SD card (the default), encryption protects copies and backups, not someone who steals the whole card. For real protection, supply `GUARDIAN_STORAGE_KEY` from somewhere else, such as a systemd credential or a removable key.
+- The signing key is also on the device. The chain proves that entries weren't altered by anyone who lacks that key. It can't stop someone who has root on the robot from creating new, fake entries. Hardware-backed keys (a secure element, or the PUF identity on the roadmap) would close that gap.
+- Fall detection is assistive. It has not been validated on real falls yet.
 
 ## 4. Remote access: do it right
 
@@ -85,12 +101,14 @@ Also enable **WPA3** or **PMF (802.11w)** on your Wi-Fi if the router supports i
 - **Possible-weapon detection** relies on COCO's `knife` and `baseball bat` classes. It produces false positives and negatives and is labelled "possible ... verify visually". Never use it for automated action.
 - **AI evasion:** adversarial clothing, crawling or extreme lighting can defeat the detector. Tamper detection and the anomaly model are partial backstops, not guarantees.
 - **Physical theft of the Pi:** the SD card is not encrypted, so snapshots and the password hash (scrypt, salted) would be exposed. Store the robot securely, or use LUKS for `data/`.
-- **Single user:** there is one shared password and no per-user roles yet.
+- **Single user:** there is one shared password (now with optional 2FA) and no per-user roles yet.
 
 ## 7. Privacy and legal
 
 Record only property you own or are authorised to protect. Many jurisdictions require notice signs and restrict audio or recording of neighbours and public spaces. Snapshots are deleted after 30 days by default (`EventStore.retention_days`).
 
 ## 8. Verifying the controls
+
+`guardian-drive range` runs seven real attacks against the original design and Guardian Drive (see [RANGE.md](RANGE.md)). `python -m pytest tests/test_v2.py -v` covers evidence tampering (edit, delete, file swap, hash forgery without the key), the standalone export verifier, encryption at rest, the TOTP RFC 6238 test vector, replay and the 2FA login flow.
 
 `python -m pytest tests/test_web.py tests/test_drive.py -v` exercises: authentication required on every route, cookie flags, security headers, brute-force lockout, CSRF rejection, zone input validation, cross-origin WebSocket rejection, anonymous WebSocket rejection, stop-on-disconnect, watchdog, speed cap, NaN injection, obstacle stop and e-stop latching.

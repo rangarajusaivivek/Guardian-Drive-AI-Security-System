@@ -1,5 +1,8 @@
 # Guardian Drive: AI Security System (Raspberry Pi)
 
+[![CI](https://github.com/rangarajusaivivek/Guardian-Drive-AI-Security-System/actions/workflows/ci.yml/badge.svg)](https://github.com/rangarajusaivivek/Guardian-Drive-AI-Security-System/actions/workflows/ci.yml)
+![Version](https://img.shields.io/badge/version-2.0-blue) ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+
 A mobile security robot that watches, thinks and alerts. A Raspberry Pi drives a camera car, runs a neural network on the live video, tracks people over time, scores threats in real time, learns what "normal" looks like with machine learning, and pushes alerts with snapshots to your phone. You control and monitor it from a hardened, password-protected web dashboard.
 
 ![Dashboard: real-time detection, zone intrusion alert, threat level and drive controls](docs/images/dashboard.jpg)
@@ -22,6 +25,23 @@ A mobile security robot that watches, thinks and alerts. A Raspberry Pi drives a
 | **Hardened web app** | TLS, scrypt passwords, HttpOnly + SameSite=Strict sessions, CSRF tokens, WebSocket origin checks, login lockout, strict CSP, audit log, sandboxed systemd service. |
 | **Runs without hardware** | Simulator mode has a synthetic room, walking intruders, camera covering and obstacles. HIL mode runs the real Pi GPIO code on simulated pins. |
 
+## New in v2: care, privacy and provable evidence
+
+![Care mode: a simulated fall triggers "possible fall" and then "person down" alerts, each with a video clip](docs/images/care-mode.jpg)
+
+| | |
+|---|---|
+| **Care mode: fall and person-down detection** | MoveNet pose estimation (17 keypoints) plus a box-shape fallback tells upright from lying. A sudden collapse raises **"possible fall"**; staying down for `down_seconds` raises **"person down, may need help"**. Both fire **even when security is disarmed**, so the robot can watch over someone living alone. This is an assistive alert, not a medical device. |
+| **Privacy by design** | Optionally blur people in the live view (or everywhere). Draw **privacy masks** over areas such as a neighbour's window: masked pixels are never analysed, streamed or stored. |
+| **Signed, tamper-evident evidence** | Every alert, clip, audit action and retention purge goes into a **hash chain signed with the robot's Ed25519 key**. Editing, deleting, reordering or swapping anything is detected and pinpointed. One-click **export** bundles the evidence with a standalone verifier for police or insurers. |
+| **Encrypted at rest** | Snapshots and clips are AES-256-GCM encrypted; the key can live outside the SD card (`GUARDIAN_STORAGE_KEY`). |
+| **Alert video clips** | 5 s before and 5 s after every alert, playable in the dashboard and convertible to MP4. |
+| **Two-factor login** | TOTP (Google Authenticator, Authy, 1Password ...) with replay protection: `guardian-drive setup-2fa`. |
+| **Attack lab** | `guardian-drive range` emulates the original 2017 firmware and runs the same 7 attacks against it and against Guardian Drive, all on localhost. Result: **original 6/7 compromised, Guardian Drive 0/7.** See [docs/RANGE.md](docs/RANGE.md). |
+| **Automation** | GitHub Actions runs the tests on Linux and Windows, the attack lab, bandit static analysis, a dependency audit, benchmarks and a Docker build with a smoke test. `docker compose up` gives a full demo. |
+
+The plan for v3 (autonomy) and v4 (fleet and research) is on the [roadmap whiteboard](https://claude.ai/artifact/V6fL7jS8PX9U4pL1zUfuys).
+
 ## Quick start: on your laptop, no hardware
 
 Requires Python 3.11 or 3.12 (Windows, macOS or Linux).
@@ -31,11 +51,11 @@ git clone https://github.com/rangarajusaivivek/Guardian-Drive-AI-Security-System
 python -m venv .venv
 # Windows: .venv\Scripts\activate      macOS/Linux: source .venv/bin/activate
 pip install -e ".[dev]"
-guardian-drive download-model           # 6 MB AI model
+guardian-drive download-model           # detection (6 MB) + pose (3 MB) models
 guardian-drive run --sim                # simulated robot + synthetic scene
 ```
 
-The first run prints a one-time dashboard password and creates a self-signed TLS certificate. Open **https://localhost:8443**. Your browser will warn about the self-signed certificate; that's expected. Use the **Simulator** panel to send in an intruder, cover the camera or place an obstacle.
+The first run prints a one-time dashboard password and creates a self-signed TLS certificate. Open **https://localhost:8443**. Your browser will warn about the self-signed certificate; that's expected. Use the **Simulator** panel to send in an intruder, make a person fall, cover the camera or place an obstacle.
 
 Other ways to run it:
 
@@ -44,7 +64,10 @@ guardian-drive run --hil                      # hardware-in-the-loop: real GPIO 
 guardian-drive run --camera opencv            # your laptop webcam + real AI
 guardian-drive run --video path/to/clip.mp4   # any video file (loops)
 guardian-drive selftest                       # check camera, model, motors, sensor
-python -m pytest                              # 52 tests
+guardian-drive range                          # attack lab: original design vs Guardian Drive
+guardian-drive evidence verify                # check the signed evidence chain
+docker compose up --build                     # the whole thing in a container
+python -m pytest                              # 74 tests
 ```
 
 ![Simulator mode](docs/images/simulator.jpg)
@@ -67,15 +90,20 @@ python -m pytest                              # 52 tests
 
 | Capability | Result |
 |---|---|
-| AI detection latency (SSD-MobileNet v2, real pedestrian video) | **11.2 ms** mean, 16.5 ms p95 |
+| AI detection latency (SSD-MobileNet v2, real pedestrian video) | **17.1 ms** mean, 27.3 ms p95 |
 | Tracker identity switches cut by confidence hysteresis | **23% fewer** |
 | Intruder enters restricted zone → alert | **202 ms** median (10/10) |
 | Loitering (8 s threshold) → alert | 8.12 s (5/5) |
 | Camera covered → tamper alert | 2.1 s (2 s confirmation by design) |
 | False alerts from 6 daytime walk-bys | **0** |
-| Connection lost → motors stopped (500 ms watchdog) | **504 ms** median, 509 ms worst |
-| Obstacle at 15 cm → forward motion blocked | 197 ms |
+| Connection lost → motors stopped (500 ms watchdog) | **504 ms** median, 517 ms worst |
+| Obstacle at 15 cm → forward motion blocked | 190 ms |
 | ML anomaly model (synthetic data) | 65% recall, 2.8% false positives |
+| **v2** Person collapses → "possible fall" alert (security disarmed) | **610 ms** (5/5) |
+| **v2** Stays down → "person down" alert (5 s setting) | 5.62 s |
+| **v2** Pose estimation per person (standing people classified upright) | 4.9 ms (100%) |
+| **v2** Encrypt + sign + store an alert snapshot / verify 500 chain entries | 2.8 ms / 0.09 s |
+| **v2** Attack lab: 7 attacks | original design **6/7 compromised**, Guardian Drive **0/7** |
 
 ![Motor outputs read back from simulated GPIO pins](docs/images/pin_trace.png)
 
@@ -139,6 +167,16 @@ The original project this replaces (Arduino + ESP8266) accepted unauthenticated 
 
 Full threat model, the attack analysis of the original design, and residual risks are in **[docs/SECURITY.md](docs/SECURITY.md)**.
 
+## Testing and automation
+
+| Layer | How |
+|---|---|
+| Unit and integration | 74 pytest tests: drive safety, HIL GPIO, vision, care mode, threats, ML, evidence tampering, 2FA, auth, API, WebSocket, attack lab |
+| Hardware-in-the-loop | real gpiozero driver code on mock pins and an emulated HC-SR04 (`guardian-drive run --hil`) |
+| Security | `guardian-drive range` (fails CI if Guardian Drive is compromised by any attack), bandit, pip-audit |
+| Performance | `benchmarks/run_results.py` regenerates [docs/RESULTS.md](docs/RESULTS.md) |
+| Packaging | Docker image built and smoke-tested on every push |
+
 ## Project layout
 
 ```
@@ -148,15 +186,19 @@ guardian_drive/
   pipeline.py        real-time orchestrator, overlay rendering, event bus
   drive.py           motor safety layer: watchdog, obstacle stop, e-stop, patrol
   hil.py             hardware-in-the-loop: gpiozero mock pins + emulated HC-SR04
+  evidence.py        v2: AES-GCM vault, signed hash chain, export bundle, clip format
+  range/             v2: legacy firmware emulation + attack scorecard (localhost only)
   storage.py         SQLite events + audit log, snapshots, retention
   alerts.py          ntfy / webhook notifications (background thread)
   hardware/          camera (picamera2 / OpenCV / synthetic), motors, ultrasonic sensor
-  vision/            TFLite detector, motion detector, tracker, tamper detector
+  vision/            TFLite detector, motion detector, tracker, tamper detector, posture/fall (v2)
   security/          threat engine, zones, Isolation Forest anomaly model
-  web/               FastAPI app, auth, static dashboard (vanilla JS, strict CSP)
-tests/               52 tests: drive safety, HIL GPIO, vision, threats, ML, auth, API, WebSocket
+  web/               FastAPI app, auth, TOTP 2FA, static dashboard (vanilla JS, strict CSP)
+tests/               74 tests
 benchmarks/          run_results.py: reproduces docs/RESULTS.md
 scripts/install.sh   one-shot Raspberry Pi installer
+.github/workflows/   CI: tests (Linux + Windows), attack lab, bandit, pip-audit, benchmarks, Docker
+Dockerfile, docker-compose.yml, Makefile
 deploy/              hardened systemd unit
 docs/                hardware build, architecture, security
 ```
@@ -170,16 +212,15 @@ Copy `config/guardian.example.toml` to `config/guardian.toml`. Every option is c
 - `[alerts] ntfy_url`: e.g. `https://ntfy.sh/<long-random-topic>`, then subscribe in the ntfy app
 - `[drive]`: GPIO pins, `max_speed`, `patrol_route`
 - `[camera] rotate_180`, if your camera is mounted upside down
+- `[care] down_seconds`, `alert_when_disarmed`: fall detection (v2)
+- `[privacy] blur_people`, `[[privacy.masks]]`: privacy (v2), also editable in the dashboard
+- `[evidence] encrypt`, `clips`, `retention_days`: evidence (v2)
 
 Secrets (the password hash, and optional `ntfy_token` / `webhook_secret`) live in `data/secrets.toml`, which is git-ignored.
 
-## Roadmap ideas
+## Roadmap
 
-- Coral USB / Hailo AI accelerator for 30+ fps detection
-- Pan-tilt camera servos that follow the tracked intruder
-- Short video clips around each alert, not only snapshots
-- Face blurring in stored snapshots for privacy
-- SLAM-based autonomous patrol with a lidar
+See the [roadmap whiteboard](https://claude.ai/artifact/V6fL7jS8PX9U4pL1zUfuys). Next is **v3: true autonomy**: self-docking and charging, lidar mapping with ROS 2 Nav2, cliff sensors, a cellular or LoRa alert backup, sound events and an AI accelerator. After that, **v4** covers fleet coordination with fixed cameras, PUF-based device identity, federated anomaly learning and adversarial robustness.
 
 ## License
 

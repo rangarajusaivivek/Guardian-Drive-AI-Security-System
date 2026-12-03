@@ -15,6 +15,20 @@
 
 The pipeline thread talks to WebSocket clients through `EventBus`, which hands messages to each client's asyncio loop with `call_soon_threadsafe`. Every client has a bounded queue, and a slow client drops its oldest messages instead of slowing the robot.
 
+## v2 pipeline stages
+
+Per frame, in order:
+
+1. **Privacy masks.** Masked polygons are blacked out before anything else sees the frame. Detections whose centre falls inside a mask are also dropped, whichever detector produced them.
+2. Motion, tamper check, detection and tracking (unchanged from v1).
+3. **Posture.** For up to 3 tracked people per detection frame, the largest first, MoveNet Lightning runs on a square crop (about 5 ms each). The torso angle from vertical decides upright or lying, with 55° and above counting as lying. Without a confident pose, the box shape (wider than tall) decides. A state change needs 3 consecutive agreeing frames.
+4. **Fall logic.** A change from upright to lying within 2 s, with the top of the box dropping by at least 25% of the upright height, counts as a fall: one `fall_detected` alert per episode. Lying for `down_seconds` raises `person_down`, which repeats each cooldown. Slowly lying down on a sofa is not a fall. People the tracker no longer sees produce no alerts.
+5. Threat scoring. Care threats bypass "disarmed" when `alert_when_disarmed` is set.
+6. **Evidence.** Each alert saves a snapshot (AES-GCM encrypted) and adds an `event` entry to the signed chain. A clip recorder keeps a rolling buffer of the last N seconds of JPEG frames, keeps recording for N seconds after the alert, and then writes a `.gdclip`: encrypted, chained, and played in the dashboard as MJPEG.
+7. **Overlay.** Live-view blurring is applied when `blur_people` is `stream` and no threat is active, or always when it is `everywhere`.
+
+The tracker also matches people by **foot position**. When someone falls, their box changes from tall to wide, but their feet stay put. Without this, a fall used to create a new identity and hide the fall itself. A regression test covers it.
+
 ## Detection
 
 - **Model:** SSD-MobileNet v2, COCO, int8 quantised, 300x300 input, with the `TFLite_Detection_PostProcess` op (NMS runs inside the model).
@@ -81,6 +95,11 @@ SQLite in WAL mode (`data/guardian.db`) holds `events` (threat, score, severity,
 | POST | `/api/estop` | session + CSRF | engage / release e-stop |
 | POST | `/api/sim` | session + CSRF | simulator scenarios |
 | GET | `/api/audit` | session | audit log |
+| GET | `/api/auth-config` | none | whether the login page should show the 2FA field |
+| GET | `/api/events/{id}/clip.mjpg` | session | alert clip, played at its recorded frame rate |
+| GET | `/api/evidence/verify` | session | verify the signed chain and every file |
+| POST | `/api/evidence/export` | session + CSRF | zip: chain, files, public key, standalone verifier |
+| GET/PUT | `/api/privacy` | session (+CSRF for PUT) | blur mode and privacy masks |
 | WS | `/ws` | session + same Origin | telemetry and events out; `drive` / `stop` / `ping` in |
 
 WebSocket drive messages are `{"type":"drive","left":-1..1,"right":-1..1}` at 10 Hz. That stream doubles as the dead-man heartbeat: when messages stop, the watchdog stops the motors.

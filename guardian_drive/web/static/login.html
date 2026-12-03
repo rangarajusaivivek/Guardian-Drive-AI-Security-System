@@ -19,6 +19,9 @@
     <form id="login-form" autocomplete="on">
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+      <label for="code" id="code-label" hidden>Authenticator code</label>
+      <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]*" maxlength="7"
+             autocomplete="one-time-code" placeholder="123456" hidden>
       <button type="submit" class="btn btn-primary btn-block">Sign in</button>
       <p id="login-error" class="error" role="alert" hidden></p>
     </form>

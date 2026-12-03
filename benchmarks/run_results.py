@@ -164,6 +164,9 @@ class Rig:
         cfg.threats.alert_cooldown_seconds = 1
         cfg.threats.zones = [ZoneConfig("Front door", ZONE)]
         cfg.anomaly.enabled = False
+        cfg.care.enabled = threat_overrides.pop("care", False)
+        cfg.care.down_seconds = threat_overrides.pop("down_seconds", cfg.care.down_seconds)
+        cfg.evidence.clips = threat_overrides.pop("clips", False)
         for k, v in threat_overrides.items():
             if k == "zones":
                 cfg.threats.zones = v
@@ -438,6 +441,90 @@ def plot_trace(rows, lost_at: float, path: Path) -> float:
     return (stop_at - lost_at) * 1000
 
 
+# ============================================================================ v2
+def bench_pose(frames: list[np.ndarray], threads: int) -> dict:
+    from guardian_drive.vision import TFLiteDetector
+    from guardian_drive.vision.posture import PoseEstimator
+
+    pm = ROOT / "models" / "movenet_single_pose_lightning_ptq.tflite"
+    if not pm.is_file():
+        return {"skipped": "pose model missing"}
+    det = TFLiteDetector(ROOT / "models" / "ssd_mobilenet_v2_coco_quant_postprocess.tflite",
+                         ROOT / "models" / "coco_labels.txt", 0.6, threads, ["person"])
+    pose = PoseEstimator(pm, threads=threads)
+    lat, angles, confident = [], [], 0
+    for f in frames[::3][:100]:
+        for d in sorted(det.detect(f), key=lambda d: -d.area)[:2]:
+            p = pose.estimate(f, d.box)
+            lat.append(pose.last_ms)
+            if p.confident:
+                confident += 1
+                angles.append(p.torso_angle)
+    return {"pose_latency": summarize(lat), "crops": len(lat), "confident_pct": round(100 * confident / max(1, len(lat)), 1),
+            "standing_torso_angle_median_deg": round(st.median(angles), 1) if angles else None,
+            "standing_classified_upright_pct": round(100 * sum(a < 55 for a in angles) / max(1, len(angles)), 1)}
+
+
+def scenario_fall(n: int, down_s: float) -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        rig = Rig(tmp, zones=[], care=True, down_seconds=down_s)
+        rig.g.set_armed(False)  # care alerts must work even when security is disarmed
+        fall_lat, down_lat, missed = [], [], 0
+        for _ in range(n):
+            rig.reset_scene(2.5)
+            rig.cam.spawn_faller(walk_seconds=2.0, x_view=0.35)
+            t_collapse = time.monotonic() + 2.0
+            tf = rig.wait_alert("fall_detected", t_collapse - 0.5, 6)
+            td = rig.wait_alert("person_down", t_collapse - 0.5, down_s + 8)
+            if tf is None or td is None:
+                missed += 1
+                continue
+            fall_lat.append((tf - t_collapse) * 1000)
+            down_lat.append(td - t_collapse)
+        rig.close()
+    return {"down_seconds": down_s, "fall_alert_after_collapse": summarize(fall_lat),
+            "person_down_after_collapse_s": summarize(down_lat, "s", 2), "detected": f"{n - missed}/{n}"}
+
+
+def bench_evidence() -> dict:
+    from guardian_drive.storage import EventStore
+
+    class T:
+        def __init__(self, i):
+            self.ts, self.kind, self.score, self.severity = time.time() + i, "zone_intrusion", 60, "high"
+            self.message, self.label, self.track_id, self.zone = f"Person {i}", "person", i, "Door"
+
+    img = cv2.imencode(".jpg", np.random.default_rng(0).integers(0, 255, (480, 640, 3), dtype=np.uint8))[1]
+    frame = cv2.imdecode(img, cv2.IMREAD_COLOR)
+    with tempfile.TemporaryDirectory() as tmp:
+        st_ = EventStore(Path(tmp), encrypt=True)
+        snap_ms = []
+        for i in range(100):
+            t0 = time.perf_counter()
+            name, digest = st_.save_snapshot(frame, time.time() + i)
+            st_.add_event(T(i), name, digest)
+            snap_ms.append((time.perf_counter() - t0) * 1000)
+        for i in range(400):
+            st_.audit("127.0.0.1", "arm", {"i": i})
+        t0 = time.perf_counter()
+        rep_ = st_.chain.verify()
+        verify_s = time.perf_counter() - t0
+        st_.close()
+    return {"encrypt_sign_store_per_alert": summarize(snap_ms), "entries": rep_.entries,
+            "files": rep_.files_checked, "verify_seconds": round(verify_s, 2),
+            "verify_entries_per_s": round(rep_.entries / verify_s)}
+
+
+def bench_range() -> dict:
+    from guardian_drive.range.scorecard import render_markdown, run_attacks
+    import logging as _l
+    _l.disable(_l.WARNING)
+    res = run_attacks()
+    _l.disable(_l.NOTSET)
+    return {"markdown": render_markdown(res), "legacy_compromised": sum(r.legacy_compromised for r in res),
+            "guardian_compromised": sum(r.guardian_compromised for r in res), "attacks": len(res)}
+
+
 # ============================================================================ 3. anomaly model
 def synthetic_window(rng, hour, kind="normal"):
     h = hour + rng.uniform(0, 1)
@@ -550,6 +637,16 @@ def main() -> None:
         fh.write("t_s,left,right,phase\n")
         fh.writelines(f"{t:.4f},{l:.3f},{r:.3f},{p}\n" for t, l, r, p in rows)
     results["pin_trace_watchdog_ms"] = round(plot_trace(rows, lost_at, DOCS / "images" / "pin_trace.png"), 1)
+    log("v2: pose model ...")
+    results["pose"] = bench_pose(frames, threads)
+    log("v2: fall scenarios ...")
+    results["fall"] = scenario_fall(max(2, 5 // reps), 5.0)
+    log("v2: evidence chain ...")
+    results["evidence"] = bench_evidence()
+    log("v2: attack lab ...")
+    results["range"] = bench_range()
+    (DOCS / "RANGE_RESULTS.md").write_text("# Attack lab scorecard\n\nGenerated by `guardian-drive range`.\n\n"
+                                         + results["range"]["markdown"] + "\n", encoding="utf-8")
     log("anomaly model ...")
     results["anomaly"] = bench_anomaly()
     log("test suite ...")
@@ -690,7 +787,65 @@ learns on-device).
 
 Replace this page with measurements from the robot once it is built: the same script runs on the Pi.
 """
+    if "fall" in r:
+        md = add_v2(md, r)
     (DOCS / "RESULTS.md").write_text(md, encoding="utf-8")
+
+
+def add_v2(md: str, r: dict) -> str:
+    po, fa, ev, rg = r.get("pose", {}), r["fall"], r["evidence"], r["range"]
+    rows = (f"| **v2** Fall → `fall_detected` alert (care mode, disarmed) | **{fa['fall_alert_after_collapse']['median']:.0f} ms**"
+            f" after the collapse ({fa['detected']}) |\n"
+            f"| **v2** Person stays down → `person_down` alert ({fa['down_seconds']:.0f} s setting) | "
+            f"{fa['person_down_after_collapse_s']['median']} s after the collapse |\n")
+    if "pose_latency" in po:
+        rows += (f"| **v2** MoveNet pose per person (standing people classified upright) | "
+                 f"{po['pose_latency']['mean']} ms ({po['standing_classified_upright_pct']}%) |\n")
+    rows += (f"| **v2** Encrypt + sign + store one alert snapshot | {ev['encrypt_sign_store_per_alert']['median']} ms |\n"
+             f"| **v2** Verify evidence chain ({ev['entries']} entries, {ev['files']} files) | {ev['verify_seconds']} s |\n"
+             f"| **v2** Attack lab: same 7 attacks on both designs | original **{rg['legacy_compromised']}/{rg['attacks']}"
+             f" compromised**, Guardian Drive **{rg['guardian_compromised']}/{rg['attacks']}** |\n")
+    md = md.replace("\n## 1. AI on real video", rows + "\n## 1. AI on real video", 1)
+    pose_txt = ""
+    if "pose_latency" in po:
+        pose_txt = (f"MoveNet Lightning ran on {po['crops']} person crops from the pedestrian video: "
+                    f"{po['pose_latency']['mean']} ms mean per person; the shoulders and hips were confident in "
+                    f"{po['confident_pct']}% of crops, and {po['standing_classified_upright_pct']}% of those "
+                    f"(all of them standing or walking) were classified upright (median torso angle "
+                    f"{po['standing_torso_angle_median_deg']}° from vertical; 'lying' starts at 55°). When the pose is not "
+                    "confident, the box-shape fallback decides.\n\n")
+    section = f"""
+## 4. v2: care mode, evidence integrity and the attack lab
+
+### Fall and person-down detection
+
+{pose_txt}| Scenario (HIL, security **disarmed**) | n | median | max |
+|---|---|---|---|
+| Person collapses → `fall_detected` alert | {fa['fall_alert_after_collapse']['n']} | {fa['fall_alert_after_collapse']['median']:.0f} ms | {fa['fall_alert_after_collapse']['max']:.0f} ms |
+| Person stays down → `person_down` alert (setting: {fa['down_seconds']:.0f} s) | {fa['person_down_after_collapse_s']['n']} | {fa['person_down_after_collapse_s']['median']} s | {fa['person_down_after_collapse_s']['max']} s |
+
+The synthetic people are drawings, so the HIL scenarios use the box-shape signal; the pose model is measured on
+real video above. **Not yet measured:** real falls by real people, which need a recorded, consented dataset
+(e.g. public fall-detection datasets) - the most important validation still to do before relying on care mode.
+
+### Evidence integrity
+
+| Metric | Result |
+|---|---|
+| Encrypt (AES-256-GCM) + hash + sign (Ed25519) + store one 640x480 snapshot | {ev['encrypt_sign_store_per_alert']['median']} ms median |
+| Verify {ev['entries']} chained entries and decrypt + hash {ev['files']} files | {ev['verify_seconds']} s ({ev['verify_entries_per_s']} entries/s) |
+
+Tamper tests (all in `tests/test_v2.py`): editing an entry, deleting one, swapping a snapshot file and
+re-computing a hash without the signing key are each detected and pinpointed to the first bad entry; an
+exported bundle verifies with the standalone script on another machine.
+
+### Attack lab
+
+{rg['markdown']}
+
+Reproduce with `guardian-drive range` (everything runs on 127.0.0.1).
+"""
+    return md.replace("\n## What changes on a real Pi", section + "\n## What changes on a real Pi", 1)
 
 
 if __name__ == "__main__":

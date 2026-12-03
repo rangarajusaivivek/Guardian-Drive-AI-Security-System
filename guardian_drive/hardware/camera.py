@@ -175,6 +175,12 @@ class Actor:
     born: float
     linger_until: float = 0.0
     label: str = "person"
+    fall_at: float = 0.0          # v2: time the actor collapses (0 = never)
+
+    def fall_progress(self, now: float) -> float:
+        if not self.fall_at or now < self.fall_at:
+            return 0.0
+        return min(1.0, (now - self.fall_at) / 0.6)
 
 
 class SyntheticCamera(Camera):
@@ -249,6 +255,17 @@ class SyntheticCamera(Camera):
                 born=now, linger_until=now + linger if linger else 0.0,
             ))
 
+    def spawn_faller(self, walk_seconds: float = 2.5, x_view: float = 0.35) -> None:
+        """A person walks in, collapses after `walk_seconds` and stays down (care-mode scenario)."""
+        self.spawn_person(linger=0, x_view=x_view)
+        now = time.time()
+        with self._lock:
+            a = self.actors[-1]
+            a.vx = 30.0 if x_view < 0.5 else -30.0
+            a.fall_at = now + walk_seconds
+            a.born = now - 0.0
+            a.linger_until = now + 600  # stays in the scene
+
     def clear(self) -> None:
         with self._lock:
             self.actors.clear()
@@ -266,11 +283,13 @@ class SyntheticCamera(Camera):
         with self._lock:
             keep = []
             for a in self.actors:
-                if a.linger_until and now < a.linger_until and now - a.born > 2.5:
+                if a.fall_at and now >= a.fall_at:
+                    pass  # on the floor: no movement
+                elif a.linger_until and now < a.linger_until and now - a.born > 2.5:
                     a.x += math.sin(now * 1.3) * 8 * dt  # shuffle in place
                 else:
                     a.x += a.vx * dt
-                if now - a.born < 60:
+                if now - a.born < 60 or (a.fall_at and now - a.born < 600):
                     keep.append(a)
                 a.x %= pano_w
             self.actors = keep
@@ -282,6 +301,10 @@ class SyntheticCamera(Camera):
             x -= pano_w
         h = a.height * self.height
         w = h * 0.38
+        p = a.fall_progress(time.time())
+        if p > 0:  # collapse: box morphs from standing to lying, feet stay on the floor
+            w = w + (h * 0.95 - w) * p
+            h = h + (h * 0.26 - h) * p
         x1, x2 = int(x - w / 2), int(x + w / 2)
         y2 = int(a.y * self.height)
         y1 = int(y2 - h)
@@ -329,6 +352,13 @@ class SyntheticCamera(Camera):
             x1, y1, x2, y2 = box
             w, h = x2 - x1, y2 - y1
             cx = (x1 + x2) // 2
+            if a.fall_progress(now) > 0.5:  # lying figure
+                cy = (y1 + y2) // 2
+                cv2.line(frame, (x1 + int(w * 0.55), cy), (x2, cy - h // 6), (40, 35, 30), max(2, h // 5))
+                cv2.line(frame, (x1 + int(w * 0.55), cy), (x2, cy + h // 6), (40, 35, 30), max(2, h // 5))
+                cv2.rectangle(frame, (x1 + int(w * 0.16), y1 + h // 6), (x1 + int(w * 0.58), y2 - h // 6), a.shirt, -1)
+                cv2.circle(frame, (x1 + int(w * 0.08), cy), max(4, int(h * 0.32)), (120, 150, 190), -1)
+                continue
             stride = math.sin((now - a.born) * 6) * w * 0.18 if a.linger_until < now else 0
             # legs, body, arms, head
             cv2.line(frame, (cx - w // 6, y1 + int(h * 0.55)), (int(cx - w // 6 - stride), y2), (40, 35, 30), max(2, w // 7))

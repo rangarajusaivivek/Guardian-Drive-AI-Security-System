@@ -15,6 +15,8 @@ const state = {
   zones: [],
   draft: [],
   editing: false,
+  editMode: "zones",
+  masks: [],
   oldestEventId: null,
 };
 
@@ -83,6 +85,7 @@ function connect() {
       case "telemetry": renderTelemetry(msg); break;
       case "event": addEvent(msg, true); break;
       case "mode": renderArm(msg.armed); break;
+      case "clip": attachClip(msg.event_id); break;
       case "driver_busy": flash("Another operator is driving right now."); break;
       case "pong": $("latency").textContent = `rtt ${Math.round(performance.now() - msg.t)} ms`; break;
     }
@@ -145,6 +148,30 @@ function renderTelemetry(t) {
   estop.textContent = d.estop ? "RELEASE E-STOP" : "EMERGENCY STOP";
   $("patrol-btn").textContent = d.patrolling ? (d.patrol_paused ? "Patrol paused - stop" : "Stop patrol") : "Start patrol";
   $("sim-panel").hidden = !t.sim;
+  renderV2(t);
+}
+
+function renderV2(t) {
+  if (t.care) {
+    $("care-panel").hidden = !t.care.enabled;
+    const down = t.care.people_down || [];
+    const st = $("care-status");
+    st.textContent = down.length ? `${down.length} person(s) on the floor` :
+      `Watching for falls${t.care.pose ? " (pose model on)" : " (box shape)"}`;
+    st.classList.toggle("alarm", down.length > 0);
+    $("care-list").replaceChildren(...down.map((d) =>
+      el("li", d.down_s >= 15 ? "sev-critical" : "sev-high", `Person #${d.id} down for ${d.down_s} s`)));
+  }
+  if (t.privacy) {
+    if (document.activeElement !== $("blur-select")) $("blur-select").value = t.privacy.blur_people;
+    $("mask-count").textContent = t.privacy.masks;
+  }
+  if (t.evidence) {
+    $("ev-enc").textContent = t.evidence.encrypted ? "AES-256-GCM encrypted" : "not encrypted";
+    $("ev-entries").textContent = `${t.evidence.entries} signed entries`;
+    $("ev-head").textContent = t.evidence.head || "--";
+    $("ev-key").textContent = t.evidence.key || "--";
+  }
 }
 
 function renderArm(armed) {
@@ -189,7 +216,9 @@ function addEvent(ev, isNew) {
     meta.append(ack);
   }
   body.append(meta);
+  li.dataset.id = ev.id;
   li.append(img, body);
+  if (ev.clip) addClipButton(li, ev);
   const list = $("events");
   if (isNew) {
     list.prepend(li);
@@ -198,6 +227,20 @@ function addEvent(ev, isNew) {
   } else {
     list.append(li);
   }
+}
+
+function addClipButton(li, ev) {
+  const meta = li.querySelector(".event-meta");
+  if (!meta || meta.querySelector(".clip-btn")) return;
+  const b = el("button", "btn btn-ghost btn-sm clip-btn", "Play clip");
+  b.type = "button";
+  b.addEventListener("click", () => openViewer(`/api/events/${ev.id}/clip.mjpg?t=${Date.now()}`, `${ev.message} - clip`));
+  meta.append(b);
+}
+
+function attachClip(eventId) {
+  const li = document.querySelector(`.event[data-id="${eventId}"]`);
+  if (li) addClipButton(li, { id: eventId, message: li.querySelector(".event-title").textContent });
 }
 
 function bumpUnack(delta) {
@@ -240,7 +283,7 @@ function openViewer(src, caption) {
   $("viewer-cap").textContent = caption;
   $("viewer").hidden = false;
 }
-$("viewer").addEventListener("click", () => ($("viewer").hidden = true));
+$("viewer").addEventListener("click", () => { $("viewer").hidden = true; $("viewer-img").src = ""; });
 
 async function loadAudit() {
   const data = await api("/api/audit?limit=100");
@@ -352,6 +395,36 @@ document.querySelectorAll("[data-sim]").forEach((b) => b.addEventListener("click
 }));
 $("more-events").addEventListener("click", () => loadEvents(true));
 
+$("blur-select").addEventListener("change", async (e) => {
+  try { await api("/api/privacy", { method: "PUT", body: { blur_people: e.target.value } }); } catch (err) { flash(err.message); }
+});
+$("ev-verify").addEventListener("click", async () => {
+  const out = $("ev-result");
+  out.hidden = false;
+  out.className = "small";
+  out.textContent = "Verifying signatures and files ...";
+  try {
+    const r = await api("/api/evidence/verify");
+    out.className = `small ${r.ok ? "ok-text" : "bad-text"}`;
+    out.textContent = r.ok
+      ? `Intact: ${r.entries} entries, ${r.files_checked} files verified.`
+      : `TAMPERING DETECTED at entry #${r.first_bad_seq}: ${r.problem}`;
+  } catch (e) { out.textContent = e.message; }
+});
+$("ev-export").addEventListener("click", async () => {
+  try {
+    const res = await fetch("/api/evidence/export", { method: "POST", credentials: "same-origin",
+      headers: { "X-CSRF-Token": state.csrf, "Content-Type": "application/json" }, body: "{}" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `guardian-evidence-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { flash(e.message); }
+});
+
 // ------------------------------------------------------------------ video
 const video = $("video");
 video.addEventListener("error", () => {
@@ -390,7 +463,8 @@ function drawZones() {
     pts.map(P).forEach(([a, b]) => { ctx.beginPath(); ctx.arc(a, b, 4, 0, 7); ctx.fillStyle = stroke; ctx.fill(); });
   };
   state.zones.forEach((z) => {
-    poly(z.points, "rgba(244,63,94,.18)", "#f43f5e", true);
+    if (state.editMode === "masks") poly(z.points, "rgba(0,0,0,.55)", "#94a3b8", true);
+    else poly(z.points, "rgba(244,63,94,.18)", "#f43f5e", true);
     const [a, b] = P(z.points[0]);
     ctx.fillStyle = "#fff"; ctx.font = "12px system-ui"; ctx.fillText(z.name, a + 6, b + 14);
   });
@@ -407,11 +481,15 @@ canvas.addEventListener("click", (e) => {
 });
 
 async function loadZones() {
-  state.zones = (await api("/api/zones")).zones;
+  state.zones = state.editMode === "masks" ? (await api("/api/privacy")).masks : (await api("/api/zones")).zones;
 }
 
 function setEditing(on) {
   state.editing = on;
+  $("zone-hint").textContent = state.editMode === "masks"
+    ? "Masked areas are blacked out and never analysed or recorded. Click to place points."
+    : "Click the video to place points.";
+  $("mask-edit-btn").hidden = on;
   state.draft = [];
   $("video-wrap").classList.toggle("editing", on);
   $("zone-tools").hidden = !on;
@@ -419,7 +497,8 @@ function setEditing(on) {
   drawZones();
 }
 
-$("zone-edit-btn").addEventListener("click", async () => { await loadZones(); setEditing(true); });
+$("zone-edit-btn").addEventListener("click", async () => { state.editMode = "zones"; $("zone-name").value = "Restricted"; await loadZones(); setEditing(true); });
+$("mask-edit-btn").addEventListener("click", async () => { state.editMode = "masks"; $("zone-name").value = "Private"; await loadZones(); setEditing(true); });
 $("zone-cancel").addEventListener("click", async () => { await loadZones(); setEditing(false); });
 $("zone-undo").addEventListener("click", () => { state.draft.pop(); drawZones(); });
 $("zone-clear").addEventListener("click", () => { state.zones = []; state.draft = []; drawZones(); });
@@ -432,8 +511,13 @@ $("zone-finish").addEventListener("click", () => {
 $("zone-save").addEventListener("click", async () => {
   try {
     if (state.draft.length >= 3) state.zones.push({ name: $("zone-name").value.trim() || "Zone", points: state.draft });
-    const r = await api("/api/zones", { method: "PUT", body: { zones: state.zones } });
-    state.zones = r.zones;
+    if (state.editMode === "masks") {
+      const r = await api("/api/privacy", { method: "PUT", body: { masks: state.zones } });
+      state.zones = r.masks;
+    } else {
+      const r = await api("/api/zones", { method: "PUT", body: { zones: state.zones } });
+      state.zones = r.zones;
+    }
     setEditing(false);
   } catch (e) { flash(e.message); }
 });

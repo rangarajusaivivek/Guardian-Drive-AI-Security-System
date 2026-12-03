@@ -91,3 +91,28 @@ ntfy_url = ""
 # Any JSON webhook (Discord, Slack, Home Assistant, n8n ...)
 webhook_url = ""
 attach_snapshot = true
+
+# --------------------------------------------------------------------------- v2
+[care]
+# Fall / person-down detection (MoveNet pose + box shape). Assistive, not a medical device.
+enabled = true
+pose_model_path = "models/movenet_single_pose_lightning_ptq.tflite"
+down_seconds = 15            # lying this long -> "person down" alert
+fall_window_seconds = 2.0    # upright -> lying this fast -> "possible fall"
+lying_angle = 55             # torso angle from vertical (degrees) that counts as lying
+alert_when_disarmed = true   # care alerts fire even when security is disarmed
+
+[privacy]
+# "off" | "stream" (live view blurs people unless a threat is active) | "everywhere" (stored evidence too)
+blur_people = "off"
+# Areas never analysed, streamed or stored (e.g. a neighbour's window). Normalised polygons.
+# [[privacy.masks]]
+# name = "Neighbour window"
+# points = [[0.0, 0.0], [0.2, 0.0], [0.2, 0.3], [0.0, 0.3]]
+
+[evidence]
+encrypt = true               # AES-256-GCM for snapshots and clips at rest
+clips = true                 # short video clip around every alert
+clip_seconds_before = 5
+clip_seconds_after = 5
+retention_days = 30

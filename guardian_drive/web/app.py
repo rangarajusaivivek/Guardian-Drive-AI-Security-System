@@ -27,6 +27,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
 from .auth import LoginLimiter, SessionStore, verify_password
+from .totp import TotpVerifier
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -40,6 +41,7 @@ def create_app(guardian, cfg, secrets: dict, *, tls: bool) -> FastAPI:
     sessions = SessionStore(cfg.web.session_hours)
     limiter = LoginLimiter(cfg.web.max_login_attempts, cfg.web.lockout_minutes)
     state = {"streams": 0, "driver": None, "driver_ts": 0.0}
+    totp = TotpVerifier(secrets["totp_secret"]) if secrets.get("totp_secret") else None
     app.state.sessions = sessions
     app.state.guardian = guardian
 
@@ -109,6 +111,11 @@ def create_app(guardian, cfg, secrets: dict, *, tls: bool) -> FastAPI:
     async def login_page():
         return FileResponse(STATIC / "login.html")
 
+    @app.get("/api/auth-config")
+    async def auth_config():
+        # Public: tells the login page whether to show the 2FA field. Reveals nothing else.
+        return {"totp": totp is not None}
+
     @app.get("/healthz")
     async def healthz():
         return {"ok": True, "fps": round(guardian.fps, 1)}
@@ -124,11 +131,14 @@ def create_app(guardian, cfg, secrets: dict, *, tls: bool) -> FastAPI:
         password = str(data.get("password", ""))[:256]
         stored = secrets.get("password_hash", "")
         ok = await asyncio.to_thread(verify_password, password, stored) if stored else False
+        if ok and totp is not None:
+            ok = totp.verify(str(data.get("code", ""))[:12])
         if not ok:
             limiter.failure(ip)
             audit(ip, "login_failed")
             await asyncio.sleep(0.5)  # slow down guessing further
-            raise HTTPException(401, "Wrong password")
+            # One generic message: never reveal which factor was wrong.
+            raise HTTPException(401, "Wrong password or code" if totp else "Wrong password")
         limiter.success(ip)
         token, sess = sessions.create(ip)
         audit(ip, "login")
@@ -200,10 +210,58 @@ def create_app(guardian, cfg, secrets: dict, *, tls: bool) -> FastAPI:
     @app.get("/api/events/{event_id}/snapshot")
     async def event_snapshot(event_id: int, sess=Depends(current_session)):
         ev = guardian.store.event(event_id)
-        path = guardian.store.snapshot_path(ev["snapshot"]) if ev and ev.get("snapshot") else None
-        if path is None:
+        data = guardian.store.read_file(ev["snapshot"]) if ev and ev.get("snapshot") else None
+        if data is None:
             raise HTTPException(404, "No snapshot")
-        return FileResponse(path, media_type="image/jpeg")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    @app.get("/api/events/{event_id}/clip.mjpg")
+    async def event_clip(event_id: int, request: Request, sess=Depends(current_session)):
+        from ..evidence import unpack_clip
+        ev = guardian.store.event(event_id)
+        blob = guardian.store.read_file(ev["clip"]) if ev and ev.get("clip") else None
+        if blob is None:
+            raise HTTPException(404, "No clip (yet)")
+        fps, frames = unpack_clip(blob)
+
+        async def gen():
+            delay = 1.0 / max(1.0, fps)
+            for f in frames:
+                if await request.is_disconnected():
+                    return
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(f)).encode()
+                       + b"\r\n\r\n" + f + b"\r\n")
+                await asyncio.sleep(delay)
+
+        return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+    # ------------------------------------------------------------------ v2: evidence & privacy
+    @app.get("/api/evidence/verify")
+    async def evidence_verify(sess=Depends(current_session)):
+        report = await asyncio.to_thread(guardian.store.chain.verify)
+        return report.to_dict()
+
+    @app.post("/api/evidence/export")
+    async def evidence_export(request: Request, sess=Depends(csrf_session)):
+        import tempfile
+        tmp = Path(tempfile.mkdtemp()) / f"guardian-evidence-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+        await asyncio.to_thread(guardian.store.chain.export, tmp, guardian.store)
+        audit(request, "evidence_exported", {"file": tmp.name})
+        return FileResponse(tmp, media_type="application/zip", filename=tmp.name)
+
+    @app.get("/api/privacy")
+    async def get_privacy(sess=Depends(current_session)):
+        return guardian.privacy_state()
+
+    @app.put("/api/privacy")
+    async def put_privacy(request: Request, sess=Depends(csrf_session)):
+        data = await json_body(request, 65536)
+        try:
+            res = guardian.set_privacy(data.get("blur_people"), data.get("masks"))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc))
+        audit(request, "privacy_updated", {"blur_people": res["blur_people"], "masks": len(res["masks"])})
+        return res
 
     @app.get("/api/audit")
     async def audit_log(limit: int = 100, sess=Depends(current_session)):

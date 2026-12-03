@@ -11,6 +11,8 @@ Signals and base scores
   dangerous_object  possible knife / bat near a person                75
   camera_tamper     lens covered, blinded or blurred                  70
   activity_anomaly  Isolation Forest flags the last activity window   40-70
+  fall_detected     upright -> lying fast (care mode, v2)              80
+  person_down       person lying for care.down_seconds (care mode)     90
 
 Context multipliers: activity during quiet hours (default 22:00-06:00) adds
 +25 to person/zone/loiter/vehicle/motion threats. The *threat level* shown on
@@ -74,8 +76,11 @@ def in_quiet_hours(now: float, start: str, end: str) -> bool:
 
 
 class ThreatEngine:
-    def __init__(self, cfg, zones: list[Zone]) -> None:
+    CARE_KINDS = ("fall_detected", "person_down")
+
+    def __init__(self, cfg, zones: list[Zone], care=None) -> None:
         self.cfg = cfg
+        self.care = care
         self.zones = zones
         self._cooldowns: dict[tuple, float] = {}
         self._level = 0.0
@@ -108,7 +113,7 @@ class ThreatEngine:
     # ---------------------------------------------------------------------
     def evaluate(self, detections: list[Detection], tracks: list[Track],
                  tamper: TamperState | None = None, anomaly: AnomalyResult | None = None,
-                 armed: bool = True, now: float | None = None) -> list[Threat]:
+                 armed: bool = True, now: float | None = None, postures: dict | None = None) -> list[Threat]:
         """Score the current frame. Returns all threats; those with `alert=True` should notify."""
         now = time.time() if now is None else now
         quiet = in_quiet_hours(now, self.cfg.quiet_start, self.cfg.quiet_end)
@@ -125,6 +130,22 @@ class ThreatEngine:
             threats.append(Threat("activity_anomaly", s,
                                   "Unusual activity pattern for this time of day (ML anomaly model)", ts=now))
 
+        if postures and self.care is not None and self.care.enabled:
+            det_by_track = {d.track_id: d for d in detections if d.track_id is not None}
+            for tid, st in postures.items():
+                if not st.lying or tid not in track_by_id:
+                    continue  # only people the tracker currently sees (no "ghost" person-down alerts)
+                det = det_by_track.get(tid)
+                box = det.box if det else None
+                down = st.down_for(now)
+                if down >= self.care.down_seconds:
+                    threats.append(Threat("person_down", 90,
+                                          f"Person #{tid} has been on the floor for {int(down)} s - may need help",
+                                          "person", tid, "", box, now))
+                elif st.fell_at is not None and not st.fall_alerted:
+                    threats.append(Threat("fall_detected", 80, f"Possible fall: person #{tid} went down suddenly",
+                                          "person", tid, "", box, now))
+
         people = [d for d in detections if d.label == "person" and d.track_id in track_by_id]
         for det in detections:
             tr = track_by_id.get(det.track_id)
@@ -137,7 +158,8 @@ class ThreatEngine:
                     threats.append(Threat("zone_intrusion", min(100, 60 + bonus),
                                           f"Person #{tr.id} entered restricted zone '{hit_zones[0]}'",
                                           "person", tr.id, hit_zones[0], det.box, now))
-                if tr.age >= self.cfg.loiter_seconds:
+                down = bool(postures and postures.get(tr.id) is not None and postures[tr.id].lying)
+                if tr.age >= self.cfg.loiter_seconds and not down:  # someone on the floor isn't "loitering"
                     extra = min(30, int((tr.age - self.cfg.loiter_seconds) / 2))
                     threats.append(Threat("loitering", min(100, 60 + extra + bonus),
                                           f"Person #{tr.id} loitering for {int(tr.age)} s",
@@ -158,14 +180,19 @@ class ThreatEngine:
         if not armed:
             # Disarmed: still show what is seen, but never alert or raise the level
             # (tamper is the exception - it matters even when disarmed).
+            care_alerts = self.care is not None and self.care.alert_when_disarmed
             for t in threats:
-                if t.kind == "camera_tamper":
+                if t.kind == "camera_tamper" or (care_alerts and t.kind in self.CARE_KINDS):
                     self._finalize(t, now)
+                    if t.kind == "fall_detected" and t.alert and postures and t.track_id in postures:
+                        postures[t.track_id].fall_alerted = True
             self.active = threats
             return threats
 
         for t in threats:
             self._finalize(t, now)
+            if t.kind == "fall_detected" and t.alert and postures and t.track_id in postures:
+                postures[t.track_id].fall_alerted = True  # once per fall; person_down takes over
         self.active = threats
         return threats
 
@@ -176,7 +203,7 @@ class ThreatEngine:
             # tracker re-identifies the person); loitering per person; others per type.
             if t.kind == "zone_intrusion":
                 key = (t.kind, t.zone)
-            elif t.kind == "loitering":
+            elif t.kind in ("loitering", "fall_detected", "person_down"):
                 key = (t.kind, t.track_id)
             else:
                 key = (t.kind, None)

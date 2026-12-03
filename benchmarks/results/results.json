@@ -18,11 +18,11 @@
   "ai": {
     "detector_latency": {
       "n": 300,
-      "mean": 11.2,
-      "median": 9.9,
-      "p95": 16.5,
-      "min": 9.4,
-      "max": 25.9,
+      "mean": 17.1,
+      "median": 15.9,
+      "p95": 27.3,
+      "min": 9.5,
+      "max": 33.2,
       "unit": "ms"
     },
     "persons_per_frame_mean": 5.69,
@@ -35,25 +35,25 @@
   "pipeline": {
     "pipeline_ms_per_frame": {
       "n": 300,
-      "mean": 8.4,
-      "median": 8.3,
-      "p95": 14.1,
-      "min": 2.7,
-      "max": 15.9,
+      "mean": 23.1,
+      "median": 19.6,
+      "p95": 49.1,
+      "min": 3.3,
+      "max": 55.0,
       "unit": "ms"
     },
-    "max_fps": 119.0,
+    "max_fps": 43.3,
     "every_n_frames": 2,
     "alerts_raised": 1
   },
   "zone": {
     "time_to_alert": {
       "n": 10,
-      "mean": 188.2,
-      "median": 202.5,
-      "p95": 205.5,
-      "min": 102.9,
-      "max": 205.5,
+      "mean": 195.7,
+      "median": 201.7,
+      "p95": 206.8,
+      "min": 142.2,
+      "max": 206.8,
       "unit": "ms"
     },
     "detected": "10/10"
@@ -62,10 +62,10 @@
     "loiter_seconds": 8.0,
     "time_to_alert_s": {
       "n": 5,
-      "mean": 8.09,
+      "mean": 8.11,
       "median": 8.12,
       "p95": 8.12,
-      "min": 8.02,
+      "min": 8.08,
       "max": 8.12,
       "unit": "s"
     },
@@ -84,7 +84,7 @@
       "mean": 2.1,
       "median": 2.1,
       "p95": 2.11,
-      "min": 2.06,
+      "min": 2.05,
       "max": 2.11,
       "unit": "s"
     },
@@ -103,29 +103,29 @@
     "watchdog_ms_configured": 500,
     "watchdog_stop": {
       "n": 20,
-      "mean": 503.8,
-      "median": 503.7,
-      "p95": 504.5,
-      "min": 502.1,
-      "max": 509.2,
+      "mean": 505.7,
+      "median": 504.2,
+      "p95": 511.5,
+      "min": 502.2,
+      "max": 517.0,
       "unit": "ms"
     },
     "estop": {
       "n": 20,
-      "mean": 0.202,
-      "median": 0.184,
-      "p95": 0.3,
-      "min": 0.145,
-      "max": 0.367,
+      "mean": 0.243,
+      "median": 0.219,
+      "p95": 0.386,
+      "min": 0.157,
+      "max": 0.401,
       "unit": "ms"
     },
     "obstacle_stop": {
       "n": 10,
-      "mean": 185.7,
-      "median": 197.0,
-      "p95": 201.7,
-      "min": 161.7,
-      "max": 201.7,
+      "mean": 198.5,
+      "median": 190.4,
+      "p95": 281.6,
+      "min": 143.8,
+      "max": 281.6,
       "unit": "ms"
     },
     "obstacle_reverse_allowed": "10/10"
@@ -133,24 +133,82 @@
   "patrol": {
     "time_to_alert": {
       "n": 5,
-      "mean": 155.8,
-      "median": 164.1,
-      "p95": 172.8,
-      "min": 113.2,
-      "max": 172.8,
+      "mean": 163.3,
+      "median": 181.8,
+      "p95": 190.5,
+      "min": 125.3,
+      "max": 190.5,
       "unit": "ms"
     },
     "wheels_stopped_after_alert": {
       "n": 5,
-      "mean": 11.1,
-      "median": 4.5,
-      "p95": 42.3,
-      "min": 1.4,
-      "max": 42.3,
+      "mean": 8.9,
+      "median": 4.6,
+      "p95": 28.8,
+      "min": 2.1,
+      "max": 28.8,
       "unit": "ms"
     }
   },
-  "pin_trace_watchdog_ms": 502.3,
+  "pin_trace_watchdog_ms": 523.1,
+  "pose": {
+    "pose_latency": {
+      "n": 200,
+      "mean": 4.9,
+      "median": 4.7,
+      "p95": 7.2,
+      "min": 3.6,
+      "max": 13.1,
+      "unit": "ms"
+    },
+    "crops": 200,
+    "confident_pct": 94.0,
+    "standing_torso_angle_median_deg": 2.7,
+    "standing_classified_upright_pct": 100.0
+  },
+  "fall": {
+    "down_seconds": 5.0,
+    "fall_alert_after_collapse": {
+      "n": 5,
+      "mean": 595.5,
+      "median": 609.8,
+      "p95": 611.3,
+      "min": 539.9,
+      "max": 611.3,
+      "unit": "ms"
+    },
+    "person_down_after_collapse_s": {
+      "n": 5,
+      "mean": 5.6,
+      "median": 5.62,
+      "p95": 5.62,
+      "min": 5.55,
+      "max": 5.62,
+      "unit": "s"
+    },
+    "detected": "5/5"
+  },
+  "evidence": {
+    "encrypt_sign_store_per_alert": {
+      "n": 100,
+      "mean": 3.1,
+      "median": 2.8,
+      "p95": 4.5,
+      "min": 2.5,
+      "max": 7.1,
+      "unit": "ms"
+    },
+    "entries": 500,
+    "files": 100,
+    "verify_seconds": 0.09,
+    "verify_entries_per_s": 5801
+  },
+  "range": {
+    "markdown": "| Attack | Original design (2017) | Guardian Drive |\n|---|---|---|\n| **Unauthenticated control**<br><sub>attacker on the same Wi-Fi sends a drive command</sub> | **Compromised:** Robot drove forward - no credentials needed | **Blocked:** HTTP 401/401, WebSocket closed (4401); motors untouched |\n| **Cross-site request forgery**<br><sub>a web page the owner visits sends commands</sub> | **Compromised:** Drive-by <img> tag drove the robot | **Blocked:** disarm without CSRF token: HTTP 403; cross-origin WebSocket closed |\n| **Sniff and replay**<br><sub>capture traffic on the network and send it again</sub> | **Compromised:** Command readable in plaintext; replay drove the robot | **Blocked:** plaintext HTTP refused (TLS only); replayed session after logout: HTTP 401 |\n| **Connection exhaustion (DoS)**<br><sub>5 idle connections, then the owner sends STOP</sub> | **Compromised:** All 5 link slots taken - owner's STOP never arrived | **Blocked:** owner still served (HTTP 200) |\n| **Runaway on link loss**<br><sub>Wi-Fi drops (or is jammed) while driving</sub> | **Compromised:** Still driving 1.5 s later - nothing stops it | **Blocked:** stopped the instant the link closed (500 ms watchdog as backup) |\n| **Malicious motor values**<br><sub>send huge or NaN wheel speeds</sub> | Only fixed full-speed commands exist (no speed control at all) | **Blocked:** 1e9 capped to 0.80; NaN -> stop (0, 0) |\n| **Password brute force**<br><sub>guess passwords until one works</sub> | **Compromised:** Nothing to guess - there is no password | **Blocked:** locked out after 5 failures (HTTP 429); even the right password refused (HTTP 429) |\n\n**Score:** original design compromised by 6/7 attacks; Guardian Drive by 0/7.",
+    "legacy_compromised": 6,
+    "guardian_compromised": 0,
+    "attacks": 7
+  },
   "anomaly": {
     "train_windows": 336,
     "normal_test_windows": 72,
@@ -161,5 +219,5 @@
     "recall_overall_pct": 65.0,
     "precision_pct": 95.1
   },
-  "tests": "52 passed in 12.07s"
+  "tests": "72 passed in 32.00s"
 }

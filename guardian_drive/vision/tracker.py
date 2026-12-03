@@ -89,6 +89,12 @@ class Tracker:
                     cx, cy = det.center
                     tx, ty = tr.center
                     dist = math.hypot(cx - tx, cy - ty)
+                    if det.label == "person":
+                        # A falling person's box changes shape completely, but their feet stay put:
+                        # compare bottom-centre points too, so a fall doesn't spawn a new identity.
+                        fx, fy = det.foot
+                        gx, gy = (tr.box[0] + tr.box[2]) / 2, tr.box[3]
+                        dist = min(dist, math.hypot(fx - gx, fy - gy))
                     if dist > self.max_center_dist:
                         continue
                     score = 0.01 * (1 - dist / self.max_center_dist)  # weaker than any IoU match

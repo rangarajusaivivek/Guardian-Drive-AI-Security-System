@@ -12,7 +12,6 @@ import logging
 import threading
 import time
 from collections import deque
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -24,7 +23,9 @@ from .hardware import SimDistance, SyntheticCamera, open_camera, open_distance, 
 from .security import AnomalyModel, ThreatEngine, parse_zones
 from .security.threats import severity
 from .storage import EventStore
+from .evidence import pack_clip
 from .vision import MotionDetector, TamperDetector, Tracker, build_detector
+from .vision.posture import build_fall_detector
 
 log = logging.getLogger(__name__)
 
@@ -99,11 +100,22 @@ class Guardian:
         except ValueError as exc:
             log.error("Invalid zones (%s) - starting with none", exc)
             zones = []
-        self.engine = ThreatEngine(cfg.threats, zones)
+        self.engine = ThreatEngine(cfg.threats, zones, cfg.care)
+        self.fall = build_fall_detector(cfg)
+        self.postures: dict = {}
+        # v2 privacy: blur mode and masks (dashboard changes persist in state.json)
+        self.blur_mode = state.get("blur_people", cfg.privacy.blur_people)
+        try:
+            self.masks = parse_zones(state.get("masks") if state.get("masks") is not None else cfg.privacy.masks) \
+                if (state.get("masks") or cfg.privacy.masks) else []
+        except ValueError as exc:
+            log.error("Invalid privacy masks (%s) - ignoring", exc)
+            self.masks = []
+        self._mask_cache: tuple | None = None
         self.anomaly = AnomalyModel(data / "anomaly", cfg.anomaly.window_seconds,
                                     cfg.anomaly.min_training_samples, cfg.anomaly.contamination) \
             if cfg.anomaly.enabled else None
-        self.store = EventStore(data)
+        self.store = EventStore(data, cfg.evidence.retention_days, cfg.evidence.encrypt)
         self.notifier = Notifier(cfg.alerts, secrets)
         self.bus = EventBus()
         # Callables invoked as fn(threat, event_id) for every alert (integrations, benchmarks).
@@ -123,6 +135,10 @@ class Guardian:
         self.frames = 0
         self._last_telemetry = 0.0
         self._last_prune = 0.0
+        # v2 alert clips: rolling pre-alert buffer + open recordings
+        self._clip_buf: deque = deque()
+        self._clip_jobs: list[dict] = []
+        self._clip_lock = threading.Lock()
         log.info("Guardian ready | hardware=%s camera=%s detector=%s armed=%s",
                  "hil" if hil else ("pi" if self.real_hardware else "simulated"), self.camera.name, self.detector.name, self.armed)
 
@@ -134,7 +150,8 @@ class Guardian:
             return {}
 
     def _save_state(self) -> None:
-        state = {"armed": self.armed, "zones": [z.to_dict() for z in self.engine.zones]}
+        state = {"armed": self.armed, "zones": [z.to_dict() for z in self.engine.zones],
+                 "blur_people": self.blur_mode, "masks": [m.to_dict() for m in self.masks]}
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
         tmp.replace(self.state_path)
@@ -143,6 +160,20 @@ class Guardian:
         self.armed = bool(armed)
         self._save_state()
         self.bus.publish({"type": "mode", "armed": self.armed})
+
+    def set_privacy(self, blur_people: str | None = None, masks=None) -> dict:
+        if blur_people is not None:
+            if blur_people not in ("off", "stream", "everywhere"):
+                raise ValueError("blur_people must be off, stream or everywhere")
+            self.blur_mode = blur_people
+        if masks is not None:
+            self.masks = parse_zones(masks) if masks else []
+            self._mask_cache = None
+        self._save_state()
+        return self.privacy_state()
+
+    def privacy_state(self) -> dict:
+        return {"blur_people": self.blur_mode, "masks": [m.to_dict() for m in self.masks]}
 
     def set_zones(self, raw) -> list:
         zones = parse_zones(raw)  # raises ValueError on bad input
@@ -199,6 +230,8 @@ class Guardian:
             span = self._frame_times[-1] - self._frame_times[0]
             self.fps = (len(self._frame_times) - 1) / span if span > 0 else 0.0
 
+        if self.masks:
+            frame = self._apply_masks(frame)
         moving = self.moving
         mask = self.motion.update(frame)
         if moving:
@@ -210,6 +243,8 @@ class Guardian:
                 dets = [] if moving else self.detector.detect(frame, mask)
             else:
                 dets = self.detector.detect(frame)
+            if self.masks:  # nothing inside a privacy mask is ever analysed (any detector)
+                dets = [d for d in dets if not any(m.contains(*d.center) for m in self.masks)]
             tracks = self.tracker.update(dets, now)
             self.detections = dets
 
@@ -227,14 +262,26 @@ class Guardian:
                 )
                 if anomaly_result is not None:
                     self.bus.publish({"type": "anomaly", **self.anomaly.status()})
-            self.threats = self.engine.evaluate(dets, tracks, tamper, anomaly_result, self.armed, now)
+            if self.fall is not None:
+                self.postures = self.fall.update(frame, dets, now)
+            self.threats = self.engine.evaluate(dets, tracks, tamper, anomaly_result, self.armed, now,
+                                                postures=self.postures)
             alerts = [t for t in self.threats if t.alert]
             if alerts:
-                annotated = self.annotate(frame, now)
+                annotated = self.annotate(frame, now, evidence=True)
                 for t in alerts:
                     self._raise_alert(t, annotated)
 
-        self._publish_frame(self.annotate(frame, now))
+        stream_frame = self.annotate(frame, now)
+        stream_jpeg = self._publish_frame(stream_frame)
+        if self.cfg.evidence.clips and stream_jpeg is not None:
+            if self.blur_mode == "stream":  # clips keep evidence detail; live view stays private
+                ok, buf = cv2.imencode(".jpg", self.annotate(frame, now, evidence=True),
+                                       [cv2.IMWRITE_JPEG_QUALITY, 75])
+                ev_jpeg = buf.tobytes() if ok else stream_jpeg
+            else:
+                ev_jpeg = stream_jpeg
+            self._feed_clips(now, ev_jpeg)
         if now - self._last_telemetry >= 0.5:
             self._last_telemetry = now
             self.bus.publish({"type": "telemetry", **self.telemetry(now)})
@@ -244,10 +291,12 @@ class Guardian:
         return self.threats
 
     def _raise_alert(self, threat, annotated: np.ndarray) -> None:
-        snap = self.store.save_snapshot(annotated, threat.ts)
-        event_id = self.store.add_event(threat, snap)
+        snap, digest = self.store.save_snapshot(annotated, threat.ts)
+        event_id = self.store.add_event(threat, snap, digest)
         log.warning("ALERT #%d [%s %d] %s", event_id, threat.severity, threat.score, threat.message)
-        self.notifier.notify(threat, event_id, self.store.snapshot_path(snap))
+        self.notifier.notify(threat, event_id, (snap, self.store.read_file(snap) or b""))
+        if self.cfg.evidence.clips:
+            self._start_clip(event_id, threat.ts)
         self.bus.publish({"type": "event", "id": event_id, "snapshot": snap, **threat.to_dict()})
         for fn in list(self.alert_listeners):
             try:
@@ -257,10 +306,68 @@ class Guardian:
         if self.drive.patrolling and threat.kind != "activity_anomaly":
             self.drive.pause_patrol(20)  # stop and watch
 
+    # ------------------------------------------------------------------ v2 helpers
+    def _apply_masks(self, frame: np.ndarray) -> np.ndarray:
+        h, w = frame.shape[:2]
+        key = (w, h, tuple((m.name, tuple(m.points)) for m in self.masks))
+        if self._mask_cache is None or self._mask_cache[0] != key:
+            m = np.zeros((h, w), np.uint8)
+            for z in self.masks:
+                cv2.fillPoly(m, [np.array([[int(x * w), int(y * h)] for x, y in z.points], np.int32)], 255)
+            self._mask_cache = (key, m.astype(bool))
+        out = frame.copy()
+        out[self._mask_cache[1]] = (24, 24, 24)
+        return out
+
+    def _start_clip(self, event_id: int, ts: float) -> None:
+        with self._clip_lock:
+            if len(self._clip_jobs) >= 3:
+                return  # bounded: a burst of alerts must not exhaust memory
+            pre = [f for t, f in self._clip_buf]
+            self._clip_jobs.append({"event_id": event_id, "ts": ts, "frames": pre,
+                                    "until": ts + self.cfg.evidence.clip_seconds_after})
+
+    def _feed_clips(self, now: float, jpeg: bytes) -> None:
+        done = []
+        with self._clip_lock:
+            self._clip_buf.append((now, jpeg))
+            while self._clip_buf and now - self._clip_buf[0][0] > self.cfg.evidence.clip_seconds_before:
+                self._clip_buf.popleft()
+            for job in self._clip_jobs:
+                job["frames"].append(jpeg)
+                if now >= job["until"]:
+                    done.append(job)
+            self._clip_jobs = [j for j in self._clip_jobs if j not in done]
+        for job in done:
+            threading.Thread(target=self._save_clip, args=(job,), daemon=True).start()
+
+    def _save_clip(self, job: dict) -> None:
+        try:
+            dur = self.cfg.evidence.clip_seconds_before + self.cfg.evidence.clip_seconds_after
+            fps = max(1.0, len(job["frames"]) / max(dur, 1e-3))
+            name = self.store.save_clip(job["event_id"], pack_clip(job["frames"], fps), job["ts"])
+            self.bus.publish({"type": "clip", "event_id": job["event_id"], "clip": name})
+        except Exception:
+            log.exception("Saving clip failed")
+
     # ------------------------------------------------------------------ rendering
-    def annotate(self, frame: np.ndarray, now: float) -> np.ndarray:
+    def annotate(self, frame: np.ndarray, now: float, evidence: bool = False) -> np.ndarray:
         out = frame.copy()
         h, w = out.shape[:2]
+        # Privacy: "everywhere" blurs all output; "stream" blurs the live view unless a threat is active.
+        blur = self.blur_mode == "everywhere" or (
+            self.blur_mode == "stream" and not evidence
+            and self.engine.level(now) < self.cfg.threats.alert_threshold)
+        if blur:
+            for d in self.detections:
+                if d.label != "person":
+                    continue
+                x1, y1 = max(0, int(d.box[0] * w)), max(0, int(d.box[1] * h))
+                x2, y2 = min(w, int(d.box[2] * w)), min(h, int(d.box[3] * h))
+                if x2 - x1 > 2 and y2 - y1 > 2:
+                    roi = out[y1:y2, x1:x2]
+                    small = cv2.resize(roi, (max(1, (x2 - x1) // 12), max(1, (y2 - y1) // 12)))
+                    out[y1:y2, x1:x2] = cv2.resize(small, (x2 - x1, y2 - y1), interpolation=cv2.INTER_NEAREST)
         overlay = out.copy()
         for z in self.engine.zones:
             pts = np.array([[int(x * w), int(y * h)] for x, y in z.points], np.int32)
@@ -285,6 +392,9 @@ class Guardian:
             text = f"{d.label} #{d.track_id} {d.score:.2f}"
             if tr is not None and tr.age >= 1:
                 text += f" {int(tr.age)}s"
+            ps = self.postures.get(d.track_id)
+            if ps is not None and ps.lying:
+                text += f" DOWN {int(ps.down_for(now))}s"
             (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
             cv2.rectangle(out, (x1, max(0, y1 - th - 6)), (x1 + tw + 6, y1), color, -1)
             cv2.putText(out, text, (x1 + 3, y1 - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (15, 15, 15), 1)
@@ -301,14 +411,16 @@ class Guardian:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
         return out
 
-    def _publish_frame(self, frame: np.ndarray) -> None:
+    def _publish_frame(self, frame: np.ndarray) -> bytes | None:
         ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, self.cfg.web.stream_quality])
         if not ok:
-            return
+            return None
+        data = buf.tobytes()
         with self._jpeg_cond:
-            self._jpeg = buf.tobytes()
+            self._jpeg = data
             self._jpeg_seq += 1
             self._jpeg_cond.notify_all()
+        return data
 
     def wait_jpeg(self, last_seq: int, timeout: float = 1.0) -> tuple[bytes | None, int]:
         with self._jpeg_cond:
@@ -336,10 +448,27 @@ class Guardian:
             "tamper": self.tamper.state.reason if self.tamper.state.tampered else "",
             "drive": d.__dict__,
             "anomaly": self.anomaly.status() if self.anomaly else None,
+            "care": {
+                "enabled": self.fall is not None,
+                "pose": bool(self.fall and self.fall.pose),
+                "people_down": [{"id": tid, "down_s": int(st.down_for(now)), "source": st.source}
+                                for tid, st in self.postures.items() if st.lying],
+            },
+            "privacy": {"blur_people": self.blur_mode, "masks": len(self.masks)},
+            "evidence": self._evidence_head(),
             "uptime_s": int(now - self.started_at),
             "viewers": self.bus.subscribers,
             "sim": self.sim_available,
         }
+
+    def _evidence_head(self) -> dict:
+        now = time.monotonic()
+        if now - getattr(self, "_ev_head_ts", 0) > 2:
+            h = self.store.chain.head()
+            self._ev_head = {"entries": h["seq"] if h else 0, "head": h["hash"][:12] if h else "",
+                             "key": self.store.chain.fingerprint[:12], "encrypted": self.store.vault.enabled}
+            self._ev_head_ts = now
+        return self._ev_head
 
     # ------------------------------------------------------------------ simulator hooks
     @property
@@ -354,6 +483,8 @@ class Guardian:
             cam.spawn_person(linger=45, x_view=0.75)
         elif action == "cover" and cam:
             cam.covered = not cam.covered
+        elif action == "fall" and cam:
+            cam.spawn_faller()
         elif action == "clear" and cam:
             cam.clear()
         elif action == "obstacle" and self.hil is not None:
