@@ -72,3 +72,24 @@ class MockHardware:
             self.factory.reset()
         except Exception:
             pass
+
+
+class HilDistance:
+    """Distance read straight from the emulation, for platforms whose timers can't emulate echoes.
+
+    gpiozero's mock HC-SR04 answers each trigger with an echo a few milliseconds long. On Windows,
+    timer granularity (~15 ms) makes those echoes unmeasurable, so `--hil` falls back to this.
+    The motor side (PWM on simulated pins) is unaffected.
+    """
+
+    def __init__(self, hw: MockHardware) -> None:
+        self.hw = hw
+
+    def read_cm(self) -> float:
+        return self.hw.distance_cm
+
+    def close(self) -> None:
+        pass
+
+
+ECHO_TIMING_RELIABLE = __import__("sys").platform != "win32"

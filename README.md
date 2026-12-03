@@ -67,7 +67,7 @@ guardian-drive selftest                       # check camera, model, motors, sen
 guardian-drive range                          # attack lab: original design vs Guardian Drive
 guardian-drive evidence verify                # check the signed evidence chain
 docker compose up --build                     # the whole thing in a container
-python -m pytest                              # 74 tests
+python -m pytest                              # 75 tests
 ```
 
 ![Simulator mode](docs/images/simulator.jpg)
@@ -171,7 +171,7 @@ Full threat model, the attack analysis of the original design, and residual risk
 
 | Layer | How |
 |---|---|
-| Unit and integration | 74 pytest tests: drive safety, HIL GPIO, vision, care mode, threats, ML, evidence tampering, 2FA, auth, API, WebSocket, attack lab |
+| Unit and integration | 75 pytest tests: drive safety, HIL GPIO, vision, care mode, threats, ML, evidence tampering, 2FA, auth, API, WebSocket, attack lab |
 | Hardware-in-the-loop | real gpiozero driver code on mock pins and an emulated HC-SR04 (`guardian-drive run --hil`) |
 | Security | `guardian-drive range` (fails CI if Guardian Drive is compromised by any attack), bandit, pip-audit |
 | Performance | `benchmarks/run_results.py` regenerates [docs/RESULTS.md](docs/RESULTS.md) |
@@ -194,7 +194,7 @@ guardian_drive/
   vision/            TFLite detector, motion detector, tracker, tamper detector, posture/fall (v2)
   security/          threat engine, zones, Isolation Forest anomaly model
   web/               FastAPI app, auth, TOTP 2FA, static dashboard (vanilla JS, strict CSP)
-tests/               74 tests
+tests/               75 tests
 benchmarks/          run_results.py: reproduces docs/RESULTS.md
 scripts/install.sh   one-shot Raspberry Pi installer
 .github/workflows/   CI: tests (Linux + Windows), attack lab, bandit, pip-audit, benchmarks, Docker

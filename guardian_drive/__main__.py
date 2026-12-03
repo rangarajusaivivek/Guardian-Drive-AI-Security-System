@@ -321,7 +321,13 @@ def cmd_run(cfg: Config, args) -> int:
     else:
         log.warning("Serving over plain HTTP - passwords and video are NOT encrypted. Local testing only.")
 
-    guardian = Guardian(cfg, secrets, real_hardware=True if hil else None, hil=hil).start()
+    distance = None
+    if hil is not None:
+        from .hil import ECHO_TIMING_RELIABLE, HilDistance
+        if not ECHO_TIMING_RELIABLE:
+            log.info("HIL: emulating the distance sensor directly (OS timers too coarse for echo timing)")
+            distance = HilDistance(hil)
+    guardian = Guardian(cfg, secrets, real_hardware=True if hil else None, hil=hil, distance=distance).start()
     app = create_app(guardian, cfg, secrets, tls=not insecure)
     scheme = "http" if insecure else "https"
     shown = "localhost" if cfg.web.host in ("0.0.0.0", "::") else cfg.web.host  # nosec B104

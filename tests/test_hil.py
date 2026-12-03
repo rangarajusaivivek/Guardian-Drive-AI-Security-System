@@ -7,7 +7,11 @@ pytest.importorskip("gpiozero")
 
 from guardian_drive.drive import DriveController
 from guardian_drive.hardware import GpioMotors, UltrasonicDistance
-from guardian_drive.hil import MockHardware
+from guardian_drive.hil import ECHO_TIMING_RELIABLE, MockHardware
+
+needs_echo_timing = pytest.mark.skipif(
+    not ECHO_TIMING_RELIABLE,
+    reason="gpiozero's mock HC-SR04 needs sub-millisecond timers; Windows timers tick every ~15 ms")
 
 
 @pytest.fixture
@@ -55,6 +59,7 @@ def test_watchdog_releases_pins(hil):
     assert 0.28 <= elapsed <= 0.36  # watchdog 300 ms + one 20 ms tick (+ scheduling slack)
 
 
+@needs_echo_timing
 def test_emulated_ultrasonic_reads_distance(hil):
     hw, drive = hil
     hw.set_distance_cm(60)
@@ -62,6 +67,7 @@ def test_emulated_ultrasonic_reads_distance(hil):
     assert drive.sensor.read_cm() == pytest.approx(60, abs=8)
 
 
+@needs_echo_timing
 def test_obstacle_blocks_forward_on_the_pins(hil):
     hw, drive = hil
     hw.set_distance_cm(12)
@@ -81,3 +87,21 @@ def test_estop_zeroes_pins(hil):
     assert hw.wheel_outputs() == (0.0, 0.0)
     drive.command(1, 1)
     assert hw.wheel_outputs() == (0.0, 0.0)
+
+
+def test_direct_distance_fallback_blocks_forward(cfg):
+    """The Windows fallback (HilDistance) still exercises the real motor code on simulated pins."""
+    from guardian_drive.hil import HilDistance
+    hw = MockHardware(cfg)
+    motors = GpioMotors(cfg.drive)
+    drive = DriveController(motors, HilDistance(hw), cfg.drive)
+    try:
+        hw.set_distance_cm(12)
+        time.sleep(0.15)
+        drive.command(1, 1)
+        l, r = hw.wheel_outputs()
+        assert l + r == pytest.approx(0, abs=1e-6)
+    finally:
+        drive.close()
+        motors.close()
+        hw.close()
