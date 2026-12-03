@@ -8,6 +8,7 @@ TLS, a lab password). Every attack is a real network request.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import socket
 import ssl
@@ -105,8 +106,11 @@ class GuardianTarget:
         from websockets.sync.client import connect
         ctx = ssl.create_default_context(cafile=str(self.cert))  # pinned lab certificate
         headers = {"Cookie": f"gd_session={cookie}"} if cookie else {}
+        kwargs = {}
+        if "proxy" in inspect.signature(connect).parameters:
+            kwargs["proxy"] = None  # websockets >= 15 follows HTTPS_PROXY too; the lab is loopback only
         return connect(f"wss://127.0.0.1:{self.port}/ws", ssl=ctx, origin=origin,
-                       additional_headers=headers, open_timeout=3)
+                       additional_headers=headers, open_timeout=3, **kwargs)
 
     @property
     def motors(self):

@@ -388,7 +388,11 @@ def test_track_split_mid_fall_keeps_history():
 def test_attack_lab_ignores_proxy_settings(monkeypatch):
     """The lab talks only to 127.0.0.1; a machine-wide proxy must not break it."""
     from guardian_drive.range.scorecard import run_attacks
-    monkeypatch.setenv("ALL_PROXY", "socks5://10.255.255.1:9")
-    monkeypatch.setenv("HTTPS_PROXY", "http://10.255.255.1:9")
+    for var in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)  # make sure localhost is not exempted
+    for var in ("ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(var, "socks5://10.255.255.1:9")
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.setenv(var, "http://10.255.255.1:9")
     results = run_attacks()
     assert len(results) == 7 and not any(r.guardian_compromised for r in results)
