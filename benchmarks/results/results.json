@@ -219,5 +219,5 @@
     "recall_overall_pct": 65.0,
     "precision_pct": 95.1
   },
-  "tests": "72 passed in 32.00s"
+  "tests": "104 passed in 73.26s"
 }

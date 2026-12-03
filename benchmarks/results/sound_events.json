@@ -1,0 +1,68 @@
+{
+  "glass": {
+    "clips": 2000,
+    "glass_clips": 40,
+    "auc": 0.976,
+    "tp": 17,
+    "fn": 23,
+    "fp": 24,
+    "tn": 1936,
+    "recall": 0.425,
+    "precision": 0.415,
+    "false_alarm_rate_pct": 1.22,
+    "fold_thresholds": [
+      0.4,
+      0.83,
+      0.71,
+      0.64,
+      0.43
+    ],
+    "false_alarm_categories": [
+      [
+        "can_opening",
+        12
+      ],
+      [
+        "hand_saw",
+        4
+      ],
+      [
+        "pig",
+        3
+      ],
+      [
+        "chirping_birds",
+        1
+      ],
+      [
+        "coughing",
+        1
+      ],
+      [
+        "clock_alarm",
+        1
+      ],
+      [
+        "sneezing",
+        1
+      ],
+      [
+        "brushing_teeth",
+        1
+      ]
+    ]
+  },
+  "alarm_pattern": {
+    "clips": 2000,
+    "fired_on": 0,
+    "false_alarm_rate_pct": 0.0,
+    "by_category": {},
+    "note": "ESC-50 contains no smoke/CO alarms: every firing here is a false alarm"
+  },
+  "glass_experiment_3_windows": {
+    "auc": 0.945,
+    "recall": 0.3,
+    "precision": 0.6,
+    "false_alarm_rate_pct": 0.41
+  }
+}

@@ -44,6 +44,7 @@ class DetectorConfig:
         "backpack", "handbag", "suitcase", "knife", "baseball bat",
     ])
     every_n_frames: int = 2
+    accelerator: str = "cpu"   # v3: "cpu" or "edgetpu" (Coral USB Accelerator)
 
 
 @dataclass
@@ -114,6 +115,10 @@ class CareConfig:
     fall_window_seconds: float = 2.0
     lying_angle: float = 55
     alert_when_disarmed: bool = True
+    # v3: learned classifier (trained on real falls) + places where lying down is normal
+    use_learned_model: bool = True
+    fall_model_path: str = "models/fall_gbm.json"
+    rest_zones: list[ZoneConfig] = field(default_factory=list)
 
 
 @dataclass
@@ -136,10 +141,71 @@ class EvidenceConfig:
 
 
 @dataclass
+class PlaceConfig:
+    name: str = "place"
+    x: float = 0.0
+    y: float = 0.0
+    theta: float = 0.0
+
+
+@dataclass
+class AutonomyConfig:
+    """v3: mapping, navigation, docking, battery and safety sensors."""
+    enabled: bool = True
+    map_path: str = "data/map.npz"
+    places: list[PlaceConfig] = field(default_factory=list)   # empty in sim = the simulated flat's rooms
+    patrol_places: list[str] = field(default_factory=lambda: ["living_room", "front_door", "hallway",
+                                                              "kitchen", "bedroom"])
+    max_speed: float = 0.6
+    low_battery_pct: float = 20
+    resume_battery_pct: float = 90
+    lidar_port: str = "/dev/ttyUSB0"
+    encoder_pins: list[int] = field(default_factory=list)     # [left_a, left_b, right_a, right_b]
+    ticks_per_m: float = 2000.0
+    cliff_front_pin: int = 0                                  # 0 = not fitted (e.g. 20)
+    cliff_rear_pin: int = 0                                   # (e.g. 21)
+    imu: bool = True
+    battery_monitor: str = "ina219"                          # "ina219" | "none"
+    i2c_bus: int = 1
+    sim_drain_scale: float = 1.0
+
+
+@dataclass
+class AudioConfig:
+    """v3: sound events (smoke/CO alarm patterns, glass break, loud noise)."""
+    enabled: bool = True
+    device: str = ""                                          # sounddevice input; "" = default mic
+    glass_model_path: str = "models/glass_gbm.json"
+
+
+@dataclass
+class LinkedCamera:
+    name: str = "camera"
+    place: str = "front_door"     # place on the robot's map to investigate (secret: camera_secret_<name>)
+
+
+@dataclass
+class V4Config:
+    """v4: fixed-camera investigations, GPS geofence, PUF identity."""
+    cameras: list[LinkedCamera] = field(default_factory=list)
+    look_seconds: float = 8.0
+    gps_port: str = ""                                  # e.g. /dev/serial0 (u-blox NEO-6M/M8N)
+    geofence: list[list[float]] = field(default_factory=list)   # [[lat, lon], ...]
+    geofence_buffer_m: float = 5.0
+    puf: str = "off"                                    # off | emulated | sram_dump
+    puf_helper_path: str = "data/puf_helper.json"
+
+
+@dataclass
 class AlertConfig:
     ntfy_url: str = ""
     webhook_url: str = ""
     attach_snapshot: bool = True
+    # v3 backup channels when the internet is down (secrets: lora_secret in data/secrets.toml)
+    sms_port: str = ""
+    sms_numbers: list[str] = field(default_factory=list)
+    lora_port: str = ""
+    lora_address: int = 0
 
 
 @dataclass
@@ -155,6 +221,9 @@ class Config:
     care: CareConfig = field(default_factory=CareConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     evidence: EvidenceConfig = field(default_factory=EvidenceConfig)
+    autonomy: AutonomyConfig = field(default_factory=AutonomyConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
+    v4: V4Config = field(default_factory=V4Config)
     # Directory the config file was loaded from; relative paths resolve against it.
     base_dir: Path = field(default_factory=Path.cwd)
 
@@ -180,8 +249,12 @@ def _build(cls, data: dict[str, Any]):
         current = getattr(obj, f.name)
         if is_dataclass(current) and isinstance(value, dict):
             value = _build(type(current), value)
-        elif f.name in ("zones", "masks") and isinstance(value, list):
+        elif f.name in ("zones", "masks", "rest_zones") and isinstance(value, list):
             value = [_build(ZoneConfig, z) for z in value if isinstance(z, dict)]
+        elif f.name == "cameras" and isinstance(value, list):
+            value = [_build(LinkedCamera, z) for z in value if isinstance(z, dict)]
+        elif f.name == "places" and isinstance(value, list):
+            value = [_build(PlaceConfig, z) for z in value if isinstance(z, dict)]
         setattr(obj, f.name, value)
     return obj
 

@@ -314,6 +314,91 @@ def create_app(guardian, cfg, secrets: dict, *, tls: bool) -> FastAPI:
             audit(request, "estop_released")
         return {"estop": guardian.drive.status().estop}
 
+    # ------------------------------------------------------------------ v3 autonomy
+    def _nav():
+        if guardian.nav is None:
+            raise HTTPException(409, "Navigation is not available on this robot")
+        return guardian.nav
+
+    @app.get("/api/nav")
+    async def nav_status(sess=Depends(current_session)):
+        nav = _nav()
+        return {**nav.status(), "places": sorted(nav.places)}
+
+    @app.post("/api/mission")
+    async def mission(request: Request, sess=Depends(csrf_session)):
+        nav = _nav()
+        data = await json_body(request)
+        kind = str(data.get("kind", ""))
+        place = str(data.get("place", ""))
+        if kind in ("goto", "investigate") and place not in nav.places:
+            raise HTTPException(400, "Unknown place")
+        if guardian.drive.status().estop and kind != "cancel":
+            raise HTTPException(409, "Release the emergency stop first")
+        if kind == "goto":
+            nav.goto(place)
+        elif kind == "investigate":
+            nav.investigate(place, "operator request")
+        elif kind == "patrol":
+            places = [p for p in data.get("places") or guardian.cfg.autonomy.patrol_places if p in nav.places]
+            if not places:
+                raise HTTPException(400, "No valid patrol places")
+            nav.patrol(places)
+        elif kind == "dock":
+            nav.dock()
+        elif kind == "cancel":
+            nav.cancel("operator")
+        else:
+            raise HTTPException(400, "kind must be goto, investigate, patrol, dock or cancel")
+        audit(request, "mission", {"kind": kind, "place": place})
+        return nav.status()
+
+    @app.get("/api/map.png")
+    async def map_png(sess=Depends(current_session)):
+        nav = _nav()
+        png = await asyncio.to_thread(nav.grid.to_png)
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/map.json")
+    async def map_meta(sess=Depends(current_session)):
+        g = _nav().grid
+        return {"width": g.w, "height": g.h, "resolution": g.res, "origin": [0.0, 0.0]}
+
+    # ------------------------------------------------------------------ v4 camera link & attestation
+    @app.post("/api/camera-alert")
+    async def camera_alert(request: Request):
+        if guardian.link is None:
+            raise HTTPException(404, "No linked cameras configured")
+        body = await request.body()
+        if len(body) > 4096:
+            raise HTTPException(413, "Too large")
+        try:
+            alert = guardian.link.verify(body, request.headers.get("x-gd-timestamp"),
+                                         request.headers.get("x-gd-signature"))
+        except ValueError as exc:
+            log.warning("Rejected camera alert from %s: %s", request.client.host if request.client else "?", exc)
+            raise HTTPException(401, "Rejected")
+        inv = guardian.camera_alert(alert)
+        return {"accepted": True, "investigation": inv.to_dict()}
+
+    fw_cache: dict = {}
+
+    @app.get("/api/attest")
+    async def attest(nonce: str):
+        if guardian.identity is None:
+            raise HTTPException(404, "No hardware identity configured")
+        try:
+            raw = bytes.fromhex(nonce)
+        except ValueError:
+            raise HTTPException(400, "nonce must be hex")
+        if not 16 <= len(raw) <= 64:
+            raise HTTPException(400, "nonce must be 16-64 bytes")
+        if "fw" not in fw_cache:
+            from ..security.puf import firmware_hash
+            fw_cache["fw"] = await asyncio.to_thread(firmware_hash, Path(__file__).resolve().parents[1])
+        fw = fw_cache["fw"]
+        return {**guardian.identity.attest(raw, fw), "public_key": guardian.identity.public_key().hex()}
+
     @app.post("/api/sim")
     async def sim(request: Request, sess=Depends(csrf_session)):
         data = await json_body(request)

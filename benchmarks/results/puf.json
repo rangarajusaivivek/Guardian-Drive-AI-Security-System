@@ -1,0 +1,32 @@
+{
+  "chips": 20,
+  "cells": 8192,
+  "key_bits": 256,
+  "repetition": 7,
+  "intra_distance_pct": {
+    "-20": 6.95,
+    "0": 6.19,
+    "25": 5.34,
+    "60": 6.54,
+    "85": 7.45
+  },
+  "inter_distance_pct": {
+    "mean": 50.06,
+    "min": 48.32,
+    "max": 51.66
+  },
+  "bit_aliasing_pct": {
+    "mean": 50.03,
+    "std": 11.04
+  },
+  "key_failure_rate": {
+    "-20": 0.0,
+    "0": 0.0,
+    "25": 0.0,
+    "60": 0.0,
+    "85": 0.0
+  },
+  "aged_5y_failures": "6/1000",
+  "clone_key_recoveries": "0/190",
+  "unique_keys": true
+}

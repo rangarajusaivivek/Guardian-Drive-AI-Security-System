@@ -8,6 +8,10 @@ Two independent signals decide whether a tracked person is lying down:
   2. Shape: without a confident pose (or without the model), the person's
      bounding box is used: wider than tall (in pixels) means lying.
 
+v3: when models/fall_gbm.json is present, a learned classifier (fall_model.py, trained on the
+GMDCSA-24 real-video dataset) decides "possible fall" from the last 2 s of motion instead of the
+hand-written rule below. Rest zones (bed, sofa) suppress care alerts where lying down is normal.
+
 From the per-track posture history, two events are derived:
 
   * fall_detected - the person was upright and became lying within
@@ -104,9 +108,9 @@ def torso_angle(kp: np.ndarray, frame_w: int, frame_h: int, min_score: float = 0
     return math.degrees(math.atan2(abs(dx), abs(dy)))
 
 
-def box_lying(box: tuple[float, float, float, float], frame_w: int, frame_h: int) -> bool:
+def box_lying(box: tuple[float, float, float, float], frame_w: int, frame_h: int, ratio: float = 1.15) -> bool:
     bw, bh = (box[2] - box[0]) * frame_w, (box[3] - box[1]) * frame_h
-    return bw > bh * 1.15
+    return bw > bh * ratio
 
 
 @dataclass
@@ -119,6 +123,13 @@ class PostureState:
     source: str = "box"                   # "pose" or "box"
     torso_angle: float | None = None
     history: deque = field(default_factory=lambda: deque(maxlen=90))   # (t, lying, top_y, height)
+    motion: deque = field(default_factory=lambda: deque(maxlen=40))    # (t, box, angle, score) for the model
+    model_hits: int = 0
+    fall_prob: float = 0.0
+    in_rest_zone: bool = False
+    visible: bool = True
+    last_seen: float = 0.0
+    last_foot: tuple = (0.0, 0.0)
 
     def down_for(self, now: float) -> float:
         return now - self.lying_since if self.lying and self.lying_since else 0.0
@@ -126,8 +137,13 @@ class PostureState:
 
 class FallDetector:
     def __init__(self, pose: PoseEstimator | None = None, lying_angle: float = 55.0,
-                 confirm_frames: int = 3, fall_window_seconds: float = 2.0, max_pose_per_frame: int = 3) -> None:
+                 confirm_frames: int = 3, fall_window_seconds: float = 2.0, max_pose_per_frame: int = 3,
+                 drop_fraction: float = 0.25, box_ratio: float = 1.15, model=None, rest_zones=None) -> None:
         self.pose = pose
+        self.model = model                  # FallClassifier or None (rule-based fallback)
+        self.rest_zones = rest_zones or []  # zones where lying down is normal (bed, sofa)
+        self.drop_fraction = drop_fraction  # top of the box must drop by this share of the upright height
+        self.box_ratio = box_ratio          # width/height above which a box counts as lying
         self.lying_angle = lying_angle      # torso angle from vertical above which we call it lying
         self.confirm = confirm_frames
         self.fall_window = fall_window_seconds
@@ -135,6 +151,7 @@ class FallDetector:
         self.states: dict[int, PostureState] = {}
 
     def _classify(self, frame, det, w, h) -> tuple[bool, str, float | None]:
+        """Returns (lying, source, torso angle)."""
         if self.pose is not None:
             try:
                 p = self.pose.estimate(frame, det.box)
@@ -142,7 +159,7 @@ class FallDetector:
                     return p.torso_angle >= self.lying_angle, "pose", p.torso_angle
             except Exception:
                 log.exception("Pose estimation failed")
-        return box_lying(det.box, w, h), "box", None
+        return box_lying(det.box, w, h, self.box_ratio), "box", None
 
     def update(self, frame: np.ndarray, detections, now: float | None = None) -> dict[int, PostureState]:
         now = time.time() if now is None else now
@@ -151,28 +168,65 @@ class FallDetector:
         people.sort(key=lambda d: -d.area)  # largest (closest) first when limiting pose calls
         seen = set()
         for i, det in enumerate(people):
-            st = self.states.setdefault(det.track_id, PostureState(det.track_id))
+            if det.track_id not in self.states:
+                self.states[det.track_id] = self._inherit(det, now) or PostureState(det.track_id)
+            st = self.states[det.track_id]
             seen.add(det.track_id)
+            st.visible, st.last_seen = True, now
+            st.last_foot = ((det.box[0] + det.box[2]) / 2, det.box[3])
             if i < self.max_pose or self.pose is None:
                 lying_now, src, angle = self._classify(frame, det, w, h)
             else:
-                lying_now, src, angle = box_lying(det.box, w, h), "box", None
+                lying_now, src, angle = box_lying(det.box, w, h, self.box_ratio), "box", None
             st.source, st.torso_angle = src, angle
             st.history.append((now, lying_now, det.box[1], det.box[3] - det.box[1]))
+            st.motion.append((now, det.box, angle, det.score))
+            fx, fy = (det.box[0] + det.box[2]) / 2, det.box[3]
+            st.in_rest_zone = any(z.contains(fx, fy) for z in self.rest_zones)
+            fire = False
+            if self.model is not None:
+                from .fall_model import decide, window_features
+                f = window_features(list(st.motion), w, h, now)
+                st.fall_prob = self.model.proba(f) if f is not None else 0.0
+                fire, st.model_hits = decide(st.fall_prob, st.model_hits, self.model.threshold)
             recent = [x[1] for x in list(st.history)[-self.confirm:]]
             confirmed_lying = len(recent) >= self.confirm and all(recent)
             confirmed_up = len(recent) >= self.confirm and not any(recent)
+            if self.model is not None and fire and st.fell_at is None and not st.in_rest_zone:
+                st.fell_at = now  # learned classifier: 2 consecutive windows above threshold
+                if not st.lying:
+                    st.lying, st.lying_since = True, now
             if confirmed_lying and not st.lying:
                 st.lying, st.lying_since = True, now
-                st.fell_at = now if self._looks_like_fall(st, now) else None
+                if self.model is None and not st.in_rest_zone:
+                    st.fell_at = now if self._looks_like_fall(st, now) else None
             elif confirmed_up and st.lying:
                 st.lying, st.lying_since, st.fell_at, st.fall_alerted = False, None, None, False
         for tid in [t for t in self.states if t not in seen]:
-            # keep state briefly through detection gaps; drop when the track is long gone
-            hist = self.states[tid].history
-            if not hist or now - hist[-1][0] > 10:
+            st = self.states[tid]
+            st.visible = False
+            # A person who fell and then vanished (people lying on the floor are often not detected)
+            # is remembered for 2 minutes so "person down" can still escalate; others for 10 s.
+            keep = 120 if st.fell_at is not None else 10
+            if now - st.last_seen > keep:
                 del self.states[tid]
         return self.states
+
+    def _inherit(self, det, now: float) -> PostureState | None:
+        """Re-identification: a new track right where a person vanished <1 s ago continues their history."""
+        fx, fy = (det.box[0] + det.box[2]) / 2, det.box[3]
+        best, best_d = None, 0.2
+        for tid, st in self.states.items():
+            if st.visible or now - st.last_seen > 1.0:
+                continue
+            d = math.hypot(fx - st.last_foot[0], fy - st.last_foot[1])
+            if d < best_d:
+                best, best_d = tid, d
+        if best is None:
+            return None
+        st = self.states.pop(best)
+        st.track_id = det.track_id
+        return st
 
     def _looks_like_fall(self, st: PostureState, now: float) -> bool:
         """Upright recently, then lying, with the top of the box dropping by >= 25 % of the upright height."""
@@ -181,13 +235,28 @@ class FallDetector:
             return False
         t_up, top_up, h_up = upright[-1]
         top_now = st.history[-1][2]
-        return (now - t_up) <= self.fall_window + 0.5 and (top_now - top_up) >= 0.25 * h_up
+        return (now - t_up) <= self.fall_window + 0.5 and (top_now - top_up) >= self.drop_fraction * h_up
 
 
 def build_fall_detector(cfg) -> FallDetector | None:
     c = cfg.care
     if not c.enabled:
         return None
+    from ..security.zones import parse_zones
+    try:
+        rest = parse_zones(c.rest_zones) if c.rest_zones else []
+    except ValueError as exc:
+        log.error("Invalid care.rest_zones (%s) - ignoring", exc)
+        rest = []
+    model = None
+    mp_model = cfg.path(c.fall_model_path)
+    if c.use_learned_model and mp_model.is_file():
+        try:
+            from .fall_model import FallClassifier
+            model = FallClassifier.load(mp_model)
+            log.info("Learned fall classifier loaded (%s, threshold %.2f)", mp_model.name, model.threshold)
+        except Exception as exc:
+            log.warning("Fall model unusable (%s) - using the rule", exc)
     pose = None
     mp = cfg.path(c.pose_model_path)
     if mp.is_file():
@@ -197,4 +266,5 @@ def build_fall_detector(cfg) -> FallDetector | None:
             log.warning("Pose model unavailable (%s) - using box-shape posture only", exc)
     else:
         log.info("No pose model at %s - fall detection uses box shape (run download-model)", mp)
-    return FallDetector(pose, lying_angle=c.lying_angle, fall_window_seconds=c.fall_window_seconds)
+    return FallDetector(pose, lying_angle=c.lying_angle, fall_window_seconds=c.fall_window_seconds,
+                        model=model, rest_zones=rest)

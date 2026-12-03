@@ -86,6 +86,7 @@ function connect() {
       case "event": addEvent(msg, true); break;
       case "mode": renderArm(msg.armed); break;
       case "clip": attachClip(msg.event_id); break;
+      case "mission": if (msg.result) flash(`Mission ${msg.kind}: ${msg.result}`); break;
       case "driver_busy": flash("Another operator is driving right now."); break;
       case "pong": $("latency").textContent = `rtt ${Math.round(performance.now() - msg.t)} ms`; break;
     }
@@ -149,7 +150,73 @@ function renderTelemetry(t) {
   $("patrol-btn").textContent = d.patrolling ? (d.patrol_paused ? "Patrol paused - stop" : "Stop patrol") : "Start patrol";
   $("sim-panel").hidden = !t.sim;
   renderV2(t);
+  renderNav(t);
 }
+
+// ------------------------------------------------------------------ v3 map & missions
+const mapState = { img: null, meta: null, places: [], loaded: false };
+async function loadMap() {
+  try {
+    const [meta, nav] = await Promise.all([api("/api/map.json"), api("/api/nav")]);
+    mapState.meta = meta;
+    mapState.places = nav.places;
+    const sel = $("nav-place");
+    sel.replaceChildren(...nav.places.filter((p) => p !== "dock_approach").map((p) => {
+      const o = document.createElement("option");
+      o.value = p; o.textContent = p.replace(/_/g, " ");
+      return o;
+    }));
+    const img = new Image();
+    img.onload = () => { mapState.img = img; };
+    img.src = `/api/map.png?t=${Date.now()}`;
+    mapState.loaded = true;
+  } catch (_) { /* navigation not available */ }
+}
+
+function renderNav(t) {
+  const n = t.nav;
+  $("nav-panel").hidden = !n;
+  if (t.sound) {
+    const last = t.sound.events.length ? t.sound.events[t.sound.events.length - 1] : null;
+    $("sound-state").textContent = `Microphone ${t.sound.level_db} dBFS` +
+      (last ? ` - last sound event: ${last.kind.replace(/_/g, " ")} at ${fmtTime(last.ts)}` : "");
+  }
+  if (!n) return;
+  if (!mapState.loaded) { mapState.loaded = true; loadMap(); }
+  const b = n.battery;
+  $("battery").textContent = b ? `${Math.round(b.percent)}%${b.charging ? " charging" : ""}` : "--";
+  $("battery").className = `chip${b && b.percent < 20 && !b.charging ? " sev-high" : ""}`;
+  const m = n.mission;
+  $("nav-state").textContent = `${n.state}${m ? ` - ${m.kind} ${m.targets.join(" > ")}` : ""}` +
+    `${n.message ? ` - ${n.message}` : ""}`;
+  drawMap(n);
+}
+
+function drawMap(n) {
+  const c = $("map-canvas"), g = c.getContext("2d"), meta = mapState.meta;
+  if (!mapState.img || !meta) return;
+  if (c.width !== meta.width) { c.width = meta.width; c.height = meta.height; }
+  g.drawImage(mapState.img, 0, 0);
+  const px = (x) => x / meta.resolution, py = (y) => meta.height - y / meta.resolution;
+  if (n.path && n.path.length) {
+    g.strokeStyle = "#4da3ff"; g.lineWidth = 2; g.beginPath();
+    g.moveTo(px(n.pose[0]), py(n.pose[1]));
+    n.path.forEach(([x, y]) => g.lineTo(px(x), py(y)));
+    g.stroke();
+  }
+  const [x, y, th] = n.pose;
+  g.fillStyle = "#ff5a5a";
+  g.beginPath(); g.arc(px(x), py(y), 4, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = "#ff5a5a"; g.beginPath(); g.moveTo(px(x), py(y));
+  g.lineTo(px(x + 0.3 * Math.cos(th)), py(y + 0.3 * Math.sin(th))); g.stroke();
+}
+
+document.querySelectorAll("[data-mission]").forEach((b) => b.addEventListener("click", async () => {
+  const kind = b.dataset.mission;
+  try {
+    await api("/api/mission", { method: "POST", body: { kind, place: $("nav-place").value } });
+  } catch (e) { flash(e.message); }
+}));
 
 function renderV2(t) {
   if (t.care) {

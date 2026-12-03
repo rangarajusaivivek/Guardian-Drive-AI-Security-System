@@ -87,6 +87,23 @@
       <ul id="active-threats" class="threat-list"></ul>
     </div>
 
+    <div class="panel" id="nav-panel" hidden>
+      <div class="panel-head">
+        <h2>Robot &amp; map</h2>
+        <span id="battery" class="chip">--</span>
+      </div>
+      <canvas id="map-canvas" class="map-canvas" width="320" height="240" aria-label="House map with robot position"></canvas>
+      <p id="nav-state" class="small muted">--</p>
+      <div class="nav-controls">
+        <select id="nav-place" aria-label="Place"></select>
+        <button data-mission="goto" class="btn btn-sm" type="button">Go</button>
+        <button data-mission="patrol" class="btn btn-sm" type="button">Patrol rooms</button>
+        <button data-mission="dock" class="btn btn-sm" type="button">Dock</button>
+        <button data-mission="cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+      </div>
+      <p id="sound-state" class="small muted"></p>
+    </div>
+
     <div class="panel" id="care-panel">
       <h2>Care mode</h2>
       <p id="care-status" class="care-status">Watching for falls</p>
@@ -113,6 +130,10 @@
         <button data-sim="cover" class="btn btn-sm" type="button">Cover camera</button>
         <button data-sim="obstacle" class="btn btn-sm" type="button">Toggle obstacle</button>
         <button data-sim="fall" class="btn btn-sm" type="button">Person falls</button>
+        <button data-sim="smoke" class="btn btn-sm" type="button">Smoke alarm</button>
+        <button data-sim="glass" class="btn btn-sm" type="button">Glass breaks</button>
+        <button data-sim="lift" class="btn btn-sm" type="button">Pick robot up</button>
+        <button data-sim="battery_low" class="btn btn-sm" type="button">Drain battery</button>
         <button data-sim="clear" class="btn btn-ghost btn-sm" type="button">Clear scene</button>
       </div>
     </div>

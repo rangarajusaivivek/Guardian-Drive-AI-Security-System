@@ -1,0 +1,78 @@
+{
+  "folds": [
+    {
+      "train_subjects": [
+        1,
+        2
+      ],
+      "test_subjects": [
+        3,
+        4
+      ],
+      "threshold": 0.88,
+      "test": {
+        "tp": 25,
+        "fn": 13,
+        "tn": 37,
+        "fp": 5,
+        "sensitivity": 0.658,
+        "specificity": 0.881,
+        "precision": 0.833,
+        "f1": 0.735,
+        "accuracy": 0.775,
+        "latency_median_s": 0.67
+      }
+    },
+    {
+      "train_subjects": [
+        3,
+        4
+      ],
+      "test_subjects": [
+        1,
+        2
+      ],
+      "threshold": 0.96,
+      "test": {
+        "tp": 37,
+        "fn": 4,
+        "tn": 32,
+        "fp": 7,
+        "sensitivity": 0.902,
+        "specificity": 0.821,
+        "precision": 0.841,
+        "f1": 0.871,
+        "accuracy": 0.863,
+        "latency_median_s": 0.82
+      }
+    }
+  ],
+  "cross_validated": {
+    "tp": 62,
+    "fn": 17,
+    "tn": 69,
+    "fp": 12,
+    "sensitivity": 0.785,
+    "specificity": 0.852,
+    "precision": 0.838,
+    "f1": 0.81,
+    "accuracy": 0.819,
+    "latency_median_s": 0.81
+  },
+  "final_threshold": 0.86,
+  "feature_importance": {
+    "top_drop": 0.485,
+    "aspect_end": 0.179,
+    "aspect_max_rise": 0.09,
+    "center_drop_speed": 0.077,
+    "angle_end": 0.074,
+    "bottom_shift": 0.024,
+    "presence": 0.023,
+    "score_mean": 0.014,
+    "angle_known": 0.013,
+    "width_ratio": 0.01,
+    "height_ratio": 0.006,
+    "angle_rise": 0.006
+  },
+  "model_bytes": 50214
+}

@@ -19,7 +19,7 @@ import numpy as np
 from .alerts import Notifier
 from .config import Config, use_real_hardware
 from .drive import DriveController
-from .hardware import SimDistance, SyntheticCamera, open_camera, open_distance, open_motors
+from .hardware import SimDistance, SimMotors, SyntheticCamera, open_camera, open_distance, open_motors
 from .security import AnomalyModel, ThreatEngine, parse_zones
 from .security.threats import severity
 from .storage import EventStore
@@ -77,6 +77,7 @@ class Guardian:
     def __init__(self, cfg: Config, secrets: dict | None = None, *, camera=None, motors=None,
                  distance=None, real_hardware: bool | None = None, hil=None) -> None:
         self.cfg = cfg
+        self._secrets = secrets
         self.hil = hil  # MockHardware when running hardware-in-the-loop simulation
         self.real_hardware = use_real_hardware(cfg) if real_hardware is None else real_hardware
         data = cfg.data_path
@@ -84,11 +85,26 @@ class Guardian:
         state = self._load_state()
 
         self.motors = motors or open_motors(cfg, self.real_hardware)
+        # v3: in simulation, a 2-D world (walls, dock, lidar, battery, IMU) that the motors move through
+        self.world = None
+        if cfg.autonomy.enabled and isinstance(self.motors, SimMotors):
+            from .autonomy import SimWorld
+            self.world = SimWorld(self.motors, drain_scale=cfg.autonomy.sim_drain_scale).start()
+        if distance is None and self.world is not None:
+            from .hardware.autonomy_sensors import WorldDistance
+            distance = WorldDistance(self.world)
         self.distance = distance or open_distance(cfg, self.real_hardware)
         self.drive = DriveController(self.motors, self.distance, cfg.drive)
-        heading = getattr(self.motors, "pose", None)
-        self.camera = camera or open_camera(cfg, self.real_hardware,
-                                            heading_provider=(lambda: heading()[0]) if heading else None)
+        if self.world is not None:
+            heading_fn = self.world.compass_heading_deg
+        else:
+            heading = getattr(self.motors, "pose", None)
+            heading_fn = (lambda: heading()[0]) if heading else None
+        self.camera = camera or open_camera(cfg, self.real_hardware, heading_provider=heading_fn)
+        self._pending_system: deque = deque(maxlen=50)
+        self.nav = self.guard = self.sound = self.backup = None
+        self._setup_v3()
+        self._setup_v4()
         self.detector = build_detector(cfg, self.camera)
         self.motion = self.detector if isinstance(self.detector, MotionDetector) else MotionDetector()
         self.tracker = Tracker(new_track_confidence=cfg.detector.min_confidence
@@ -142,6 +158,239 @@ class Guardian:
         log.info("Guardian ready | hardware=%s camera=%s detector=%s armed=%s",
                  "hil" if hil else ("pi" if self.real_hardware else "simulated"), self.camera.name, self.detector.name, self.armed)
 
+    # ------------------------------------------------------------------ v3 setup
+    def _setup_v3(self) -> None:
+        cfg, a = self.cfg, self.cfg.autonomy
+        from .hardware import autonomy_sensors as hs
+        if self.world is not None:
+            from .autonomy import OccupancyGrid, Navigator, render_tag
+            from .autonomy.world import RES
+            w = self.world
+            self.drive.cliff = hs.SimCliff(w)
+            if isinstance(self.camera, SyntheticCamera):
+                def overlay(frame, w=w):
+                    v = w.dock_in_view()
+                    if v:
+                        render_tag(frame, *v)
+                self.camera.overlay = overlay
+            mp = cfg.path(a.map_path)
+            grid = OccupancyGrid.load(mp) if mp.is_file() else OccupancyGrid.from_truth(w.grid, RES)
+            places = self._places(w.places)
+            self.nav = Navigator(self.drive, grid, places, hs.SimOdometry(w).pose, hs.SimLidar(w).scan,
+                                 lambda: self.camera.read()[0], hs.SimBattery(w), a, w.pose.as_tuple()).start()
+            if a.imu:
+                self.guard = hs.MotionGuard(hs.SimIMU(w), self.drive).start()
+        elif self.real_hardware and a.enabled:
+            self._setup_real_autonomy()
+        if self.nav is not None:
+            self.nav.listeners.append(self._on_mission)
+        # sound events
+        if cfg.audio.enabled:
+            from .audio import GlassClassifier, MicrophoneSource, SoundMonitor, SyntheticAudio
+            glass = None
+            gp = cfg.path(cfg.audio.glass_model_path)
+            if gp.is_file():
+                try:
+                    glass = GlassClassifier(gp)
+                except Exception as exc:
+                    log.warning("Glass model unusable: %s", exc)
+            src = None
+            if self.real_hardware:
+                try:
+                    src = MicrophoneSource(cfg.audio.device or None)
+                except Exception as exc:
+                    log.info("No microphone (%s) - sound events off", exc)
+            else:
+                src = SyntheticAudio()
+            if src is not None:
+                self.sound = SoundMonitor(src, glass, on_event=self._on_sound).start()
+        # backup alert channels (SMS / LoRa) for when the internet is down
+        al = cfg.alerts
+        if al.sms_port or al.lora_port:
+            from .alerts_backup import AtSerial, BackupAlerts, LoraChannel, Outbox, SmsChannel
+            try:
+                sms = SmsChannel(AtSerial(al.sms_port), al.sms_numbers) if al.sms_port and al.sms_numbers else None
+                lora = LoraChannel(AtSerial(al.lora_port), al.lora_address,
+                                   (self._secrets or {}).get("lora_secret", "")) if al.lora_port else None
+                self.backup = BackupAlerts(Outbox(cfg.data_path / "outbox.jsonl"), sms, lora)
+            except Exception as exc:
+                log.error("Backup alert channels unavailable: %s", exc)
+
+    # ------------------------------------------------------------------ v4 setup
+    def _setup_v4(self) -> None:
+        v4 = self.cfg.v4
+        self.investigations: list = []
+        self.link = None
+        sec = self._secrets or {}
+        cams = {c.name: {"place": c.place, "secret": str(sec.get(f"camera_secret_{c.name}", ""))}
+                for c in v4.cameras}
+        cams = {k: v for k, v in cams.items() if v["secret"]}
+        if cams:
+            from .camera_link import CameraLink
+            self.link = CameraLink(cams)
+        self.gps = self.geofence = None
+        if v4.gps_port and len(v4.geofence) >= 3:
+            try:
+                from .hardware.gps import Geofence, GeofenceMonitor, SerialGps
+                fence = Geofence([tuple(p) for p in v4.geofence], v4.geofence_buffer_m)
+                lifted = (lambda: self.guard.lifted) if self.guard is not None else (lambda: False)
+                self.geofence = GeofenceMonitor(fence, self._on_gps_event, lifted)
+                self.gps = SerialGps(v4.gps_port).start()
+                self.gps.listeners.append(self.geofence.update)
+            except Exception as exc:
+                log.warning("GPS unavailable: %s", exc)
+        self.identity = None
+        if v4.puf != "off":
+            try:
+                self.identity = self._puf_identity(v4)
+                log.info("PUF identity %s", self.identity.device_id())
+            except Exception as exc:
+                log.error("PUF identity unavailable: %s", exc)
+
+    def _puf_identity(self, v4):
+        from .security import puf as P
+        if v4.puf == "emulated":
+            import hashlib as _h
+            seed = int.from_bytes(_h.sha256(str(self.cfg.data_path.resolve()).encode()).digest()[:4], "little")
+            device = P.EmulatedSramPuf(seed)
+        else:
+            dump = self.cfg.data_path / "sram_dump.bin"
+            device = P.SramDumpPuf(lambda: dump.read_bytes())
+        hp = self.cfg.path(v4.puf_helper_path)
+        if hp.is_file():
+            helper = P.HelperData.from_json(hp.read_text())
+            key = P.reconstruct(device, helper)
+            if key is None:
+                raise RuntimeError("PUF key reconstruction failed - wrong device or helper data")
+        else:
+            key, helper = P.enrol(device)
+            hp.parent.mkdir(parents=True, exist_ok=True)
+            hp.write_text(helper.to_json())
+        return P.PufIdentity(key)
+
+    def _on_gps_event(self, kind: str, detail: str) -> None:
+        from .security.threats import Threat
+        if kind == "geofence_return":
+            log.info("Back inside the geofence: %s", detail)
+            return
+        score = 95 if kind == "robot_moving_while_lifted" else 70
+        msg = "Robot is being carried away" if score == 95 else "Robot left its geofence"
+        self._pending_system.append(Threat(kind, score, f"{msg} - GPS {detail}", "robot"))
+
+    def camera_alert(self, alert: dict):
+        """A verified fixed-camera alert: send the robot to look (v4)."""
+        from .camera_link import Investigation
+        inv = Investigation(alert)
+        self.investigations.append(inv)
+        self.investigations = self.investigations[-20:]
+        self.bus.publish({"type": "investigation", **inv.to_dict()})
+        if self.nav is None or alert["place"] not in self.nav.places:
+            inv.outcome = "failed"
+            return inv
+        if self.drive.status().estop:
+            inv.outcome = "failed"
+            return inv
+        self.nav.investigate(alert["place"], f"{alert['camera']}: {alert['kind']}")
+        return inv
+
+    def _active_investigation(self):
+        for inv in reversed(self.investigations):
+            if inv.outcome is None:
+                return inv
+        return None
+
+    def _investigation_step(self, tracks, now: float) -> list:
+        inv = self._active_investigation()
+        if inv is None or inv.arrived_at is None:
+            return []
+        from .security.threats import Threat
+        people = [t for t in tracks if t.label == "person"]
+        inv.people_seen = max(inv.people_seen, len(people))
+        if people:
+            inv.outcome = "confirmed"
+            self.bus.publish({"type": "investigation", **inv.to_dict()})
+            return [Threat("intruder_confirmed", 95,
+                           f"Robot confirmed {len(people)} person(s) at {inv.alert['place'].replace('_', ' ')} "
+                           f"after {inv.alert['camera']} alert", "person", people[0].id, "", people[0].box, now)]
+        if time.time() - inv.arrived_at > self.cfg.v4.look_seconds:
+            inv.outcome = "nothing_found"
+            log.info("Investigation at %s: nothing found", inv.alert["place"])
+            self.bus.publish({"type": "investigation", **inv.to_dict()})
+        return []
+
+    def _places(self, defaults: dict) -> dict:
+        if not self.cfg.autonomy.places:
+            return dict(defaults)
+        from .autonomy import Place
+        return {p.name: Place(p.name, p.x, p.y, p.theta) for p in self.cfg.autonomy.places}
+
+    def _setup_real_autonomy(self) -> None:
+        a = self.cfg.autonomy
+        from .hardware import autonomy_sensors as hs
+        try:
+            if a.cliff_front_pin or a.cliff_rear_pin:
+                self.drive.cliff = hs.GpioCliff(a.cliff_front_pin, a.cliff_rear_pin)
+        except Exception as exc:
+            log.warning("Cliff sensors unavailable: %s", exc)
+        if a.imu:
+            try:
+                self.guard = hs.MotionGuard(hs.MPU6050(a.i2c_bus), self.drive).start()
+            except Exception as exc:
+                log.warning("IMU unavailable: %s", exc)
+        battery = None
+        if a.battery_monitor == "ina219":
+            try:
+                battery = hs.INA219Battery(a.i2c_bus)
+            except Exception as exc:
+                log.warning("Battery monitor unavailable: %s", exc)
+        mp = self.cfg.path(a.map_path)
+        if len(a.encoder_pins) != 4 or not mp.is_file() or not a.places:
+            log.info("Navigation off (needs wheel encoders, a map at %s and places in [autonomy])", mp)
+            return
+        try:
+            from .autonomy import Navigator, OccupancyGrid
+            odom = hs.EncoderOdometry(*a.encoder_pins, ticks_per_m=a.ticks_per_m)
+            lidar = hs.RPLidar(a.lidar_port)
+            dock = next((p for p in a.places if p.name == "dock_approach"), a.places[0])
+            self.nav = Navigator(self.drive, OccupancyGrid.load(mp), self._places({}), odom.pose, lidar.scan,
+                                 lambda: self.camera.read()[0], battery, a, (dock.x, dock.y, dock.theta)).start()
+        except Exception as exc:
+            log.error("Navigation unavailable: %s", exc)
+
+    def _on_sound(self, kind: str, detail: str) -> None:
+        from .security.threats import Threat
+        score = {"smoke_alarm": 90, "co_alarm": 95, "glass_break": 75, "loud_noise": 40}.get(kind, 40)
+        msg = {"smoke_alarm": "Smoke alarm sounding", "co_alarm": "Carbon-monoxide alarm sounding",
+               "glass_break": "Glass breaking heard", "loud_noise": "Sudden loud noise"}.get(kind, kind)
+        self._pending_system.append(Threat(kind, score, f"{msg} ({detail})", "sound"))
+
+    def _on_mission(self, ev: dict) -> None:
+        self.bus.publish({**ev, "type": "mission"})
+        inv = self._active_investigation() if hasattr(self, "investigations") else None
+        if inv is not None and ev.get("kind") == "investigate":
+            if str(ev.get("result", "")).startswith("arrived"):
+                inv.arrived_at = time.time()
+            else:
+                inv.outcome = "failed"
+
+    def _system_threats(self, now: float) -> list:
+        from .security.threats import Threat
+        out = []
+        while self._pending_system:
+            t = self._pending_system.popleft()
+            t.ts = now
+            out.append(t)
+        if self.guard is not None:
+            if self.guard.lifted:
+                out.append(Threat("robot_lifted", 85, "Robot was picked up - possible theft", "robot", ts=now))
+            if self.guard.tipped:
+                out.append(Threat("robot_tipped", 65, "Robot has tipped over", "robot", ts=now))
+        if self.nav is not None and self.nav.battery is not None:
+            b = self.nav.battery
+            if b.percent < 10 and not b.charging:
+                out.append(Threat("battery_low", 45, f"Battery critically low ({b.percent:.0f}%)", "robot", ts=now))
+        return out
+
     # ------------------------------------------------------------------ state
     def _load_state(self) -> dict:
         try:
@@ -192,6 +441,12 @@ class Guardian:
         self._running = False
         if self._thread:
             self._thread.join(timeout=3)
+        for comp in (self.nav, self.guard, self.sound, self.world, getattr(self, "gps", None)):
+            if comp is not None:
+                try:
+                    comp.stop()
+                except Exception:
+                    pass
         self.drive.close()
         self.camera.stop()
         for dev in (self.motors, self.distance, self.hil):
@@ -264,8 +519,9 @@ class Guardian:
                     self.bus.publish({"type": "anomaly", **self.anomaly.status()})
             if self.fall is not None:
                 self.postures = self.fall.update(frame, dets, now)
+            system = self._system_threats(now) + self._investigation_step(tracks, now)
             self.threats = self.engine.evaluate(dets, tracks, tamper, anomaly_result, self.armed, now,
-                                                postures=self.postures)
+                                                postures=self.postures, system=system)
             alerts = [t for t in self.threats if t.alert]
             if alerts:
                 annotated = self.annotate(frame, now, evidence=True)
@@ -305,6 +561,17 @@ class Guardian:
                 log.exception("Alert listener failed")
         if self.drive.patrolling and threat.kind != "activity_anomaly":
             self.drive.pause_patrol(20)  # stop and watch
+        if self.nav is not None and self.nav.mission is not None and \
+                threat.kind not in ("activity_anomaly", "battery_low", "loud_noise"):
+            self.nav.pause(20)
+        if self.backup is not None:
+            threading.Thread(target=self._backup_send, args=(threat, event_id), daemon=True).start()
+
+    def _backup_send(self, threat, event_id: int) -> None:
+        from .alerts_backup import internet_ok
+        if not internet_ok():
+            used = self.backup.handle_offline(threat, event_id)
+            log.warning("Internet down - alert #%d sent via %s and queued", event_id, ", ".join(used) or "nothing")
 
     # ------------------------------------------------------------------ v2 helpers
     def _apply_masks(self, frame: np.ndarray) -> np.ndarray:
@@ -456,6 +723,17 @@ class Guardian:
             },
             "privacy": {"blur_people": self.blur_mode, "masks": len(self.masks)},
             "evidence": self._evidence_head(),
+            "nav": self.nav.status() if self.nav else None,
+            "sound": None if self.sound is None else {
+                "level_db": round(self.sound.level_db, 1),
+                "events": [{"ts": t, "kind": k} for t, k in self.sound.events[-5:]]},
+            "imu": None if self.guard is None else {"lifted": self.guard.lifted, "tipped": self.guard.tipped,
+                                                    "impacts": self.guard.impacts},
+            "investigation": (self.investigations[-1].to_dict() if self.investigations else None),
+            "identity": self.identity.device_id() if self.identity else None,
+            "gps": None if self.geofence is None or self.geofence.last is None else {
+                "lat": round(self.geofence.last.lat, 6), "lon": round(self.geofence.last.lon, 6),
+                "outside": self.geofence.outside},
             "uptime_s": int(now - self.started_at),
             "viewers": self.bus.subscribers,
             "sim": self.sim_available,
@@ -483,10 +761,22 @@ class Guardian:
             cam.spawn_person(linger=45, x_view=0.75)
         elif action == "cover" and cam:
             cam.covered = not cam.covered
+        elif action in ("smoke", "co", "glass", "loud") and self.sound is not None and \
+                hasattr(self.sound.source, "inject"):
+            self.sound.source.inject({"smoke": "smoke_alarm", "co": "co_alarm", "glass": "glass",
+                                      "loud": "loud"}[action])
+        elif action == "lift" and self.world is not None:
+            self.world.lifted = not self.world.lifted
+        elif action == "tip" and self.world is not None:
+            self.world.tilt_deg = 0.0 if self.world.tilt_deg else 60.0
+        elif action == "battery_low" and self.world is not None:
+            self.world.battery_pct = 15.0
         elif action == "fall" and cam:
             cam.spawn_faller()
         elif action == "clear" and cam:
             cam.clear()
+        elif action == "obstacle" and self.world is not None:
+            self.world.toggle_obstacle()
         elif action == "obstacle" and self.hil is not None:
             self.hil.set_distance_cm(15.0 if self.hil.distance_cm > 100 else 150.0)
         elif action == "obstacle" and isinstance(self.distance, SimDistance):

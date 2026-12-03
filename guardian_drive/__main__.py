@@ -67,6 +67,55 @@ def cmd_set_password(cfg: Config, args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- v4 commands
+def cmd_link_camera(cfg: Config, args) -> int:
+    """Create a shared secret for a fixed camera that can call the robot to investigate."""
+    import re
+    from .web.auth import load_secrets, save_secrets
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", args.name):
+        print("Camera name: letters, digits, _ and -, up to 32 characters.")
+        return 1
+    secret = pysecrets.token_urlsafe(32)
+    data = load_secrets(secrets_path(cfg))
+    data[f"camera_secret_{args.name}"] = secret
+    save_secrets(secrets_path(cfg), data)
+    print(f"Secret for camera '{args.name}' saved to {secrets_path(cfg)}.\n")
+    print("1) Add to config/guardian.toml:\n")
+    print(f"[[v4.cameras]]\nname = \"{args.name}\"\nplace = \"{args.place}\"\n")
+    print("2) Give this secret to the camera (shown once):\n")
+    print(f"   {secret}\n")
+    print("3) The camera POSTs JSON to https://<robot>:8443/api/camera-alert, e.g. in Python:\n")
+    print("   from guardian_drive.camera_link import sign")
+    print(f"   body = json.dumps({{\"camera\": \"{args.name}\", \"kind\": \"person\"}}).encode()")
+    print("   urllib.request.urlopen(urllib.request.Request(url, body, sign(SECRET, body)))")
+    return 0
+
+
+def cmd_puf(cfg: Config, args) -> int:
+    import json as _json
+    from .security import puf as P
+    if args.action == "evaluate":
+        print(_json.dumps(P.evaluate(), indent=2))
+        return 0
+    if args.action == "verify":
+        import ssl
+        import urllib.request
+        nonce = os.urandom(32)
+        ctx = ssl.create_default_context(cafile=args.cert) if args.cert else ssl.create_default_context()
+        if args.cert:
+            ctx.check_hostname = False  # pinned self-signed certificate
+        url = f"{args.url.rstrip('/')}/api/attest?nonce={nonce.hex()}"
+        with urllib.request.urlopen(url, context=ctx, timeout=10) as resp:  # nosec B310
+            rep = _json.loads(resp.read())
+        ok, why = P.verify_attestation(bytes.fromhex(args.public_key or rep["public_key"]), nonce, rep,
+                                       args.firmware)
+        if not args.public_key:
+            print("WARNING: no --public-key given; trusting the key the robot sent (first use only).")
+        print(f"{'OK' if ok else 'FAILED'}: {why} - device {rep.get('device_id')} firmware {rep.get('firmware', '')[:16]}")
+        return 0 if ok else 1
+    return 1
+
+
 def ensure_password(cfg: Config) -> dict:
     """First run: create a random password and print it once (like Jupyter's token)."""
     from .web.auth import hash_password, load_secrets, save_secrets
@@ -87,7 +136,10 @@ def ensure_password(cfg: Config) -> dict:
 def cmd_download_model(cfg: Config, args) -> int:
     dest = cfg.path(cfg.detector.model_path).parent
     dest.mkdir(parents=True, exist_ok=True)
-    for name, min_size in MODEL_FILES.items():
+    files = dict(MODEL_FILES)
+    if getattr(args, "edgetpu", False):
+        files["ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite"] = 5_000_000
+    for name, min_size in files.items():
         target = dest / name
         if target.is_file() and target.stat().st_size >= min_size and not args.force:
             print(f"  ok  {target} (already present)")
@@ -375,8 +427,18 @@ def main(argv: list[str] | None = None) -> int:
     rg.add_argument("--report", help="also write the scorecard as Markdown to this file")
     d = sub.add_parser("download-model", help="download the AI detection model")
     d.add_argument("--force", action="store_true")
+    d.add_argument("--edgetpu", action="store_true", help="also fetch the Coral Edge TPU model")
     sub.add_parser("gen-cert", help="generate a self-signed TLS certificate")
     sub.add_parser("train-anomaly", help="train the anomaly model from collected data")
+    lc = sub.add_parser("link-camera", help="v4: let a fixed camera call the robot to investigate")
+    lc.add_argument("name")
+    lc.add_argument("--place", default="front_door", help="place on the robot's map to go to")
+    pf = sub.add_parser("puf", help="v4: PUF identity - evaluate the fuzzy extractor or verify a robot")
+    pf.add_argument("action", choices=["evaluate", "verify"])
+    pf.add_argument("--url", default="https://localhost:8443")
+    pf.add_argument("--public-key", default="", help="enrolled public key (hex) to pin")
+    pf.add_argument("--firmware", default=None, help="expected firmware hash")
+    pf.add_argument("--cert", default=None, help="robot TLS certificate to trust")
     s = sub.add_parser("selftest", help="check hardware and model")
     s.add_argument("--wiggle", action="store_true", help="briefly spin the motors (robot off the ground!)")
 
@@ -387,6 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         "run": cmd_run, "set-password": cmd_set_password, "download-model": cmd_download_model,
         "gen-cert": cmd_gen_cert, "train-anomaly": cmd_train_anomaly, "selftest": cmd_selftest,
         "setup-2fa": cmd_setup_2fa, "evidence": cmd_evidence, "range": cmd_range,
+        "link-camera": cmd_link_camera, "puf": cmd_puf,
     }
     if args.cmd is None:
         p.print_help()

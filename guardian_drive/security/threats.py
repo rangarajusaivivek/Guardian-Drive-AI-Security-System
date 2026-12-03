@@ -13,6 +13,16 @@ Signals and base scores
   activity_anomaly  Isolation Forest flags the last activity window   40-70
   fall_detected     upright -> lying fast (care mode, v2)              80
   person_down       person lying for care.down_seconds (care mode)     90
+  smoke_alarm       T3 smoke-alarm pattern heard (v3)                  90  (always alerts)
+  co_alarm          T4 carbon-monoxide pattern heard (v3)              95  (always alerts)
+  robot_lifted      IMU: robot picked up - possible theft (v3)         85  (always alerts)
+  robot_tipped      IMU: robot fell over (v3)                          65  (always alerts)
+  glass_break       glass-break classifier (v3)                        75
+  loud_noise        sudden loud sound (v3)                             40
+  battery_low       battery low / docking failed (v3)                  45
+  intruder_confirmed robot investigated a camera alert and saw a person (v4) 95
+  geofence_exit     GPS left the geofence (v4)                         70  (always alerts)
+  robot_moving_while_lifted  carried away - GPS track attached (v4)    95  (always alerts)
 
 Context multipliers: activity during quiet hours (default 22:00-06:00) adds
 +25 to person/zone/loiter/vehicle/motion threats. The *threat level* shown on
@@ -77,6 +87,8 @@ def in_quiet_hours(now: float, start: str, end: str) -> bool:
 
 class ThreatEngine:
     CARE_KINDS = ("fall_detected", "person_down")
+    ALWAYS_KINDS = ("camera_tamper", "smoke_alarm", "co_alarm", "robot_lifted", "robot_tipped",
+                    "geofence_exit", "robot_moving_while_lifted")
 
     def __init__(self, cfg, zones: list[Zone], care=None) -> None:
         self.cfg = cfg
@@ -113,7 +125,8 @@ class ThreatEngine:
     # ---------------------------------------------------------------------
     def evaluate(self, detections: list[Detection], tracks: list[Track],
                  tamper: TamperState | None = None, anomaly: AnomalyResult | None = None,
-                 armed: bool = True, now: float | None = None, postures: dict | None = None) -> list[Threat]:
+                 armed: bool = True, now: float | None = None, postures: dict | None = None,
+                 system: list[Threat] | None = None) -> list[Threat]:
         """Score the current frame. Returns all threats; those with `alert=True` should notify."""
         now = time.time() if now is None else now
         quiet = in_quiet_hours(now, self.cfg.quiet_start, self.cfg.quiet_end)
@@ -121,6 +134,8 @@ class ThreatEngine:
         threats: list[Threat] = []
         track_by_id = {t.id: t for t in tracks}
 
+        if system:
+            threats.extend(system)  # sound, IMU and battery events from the pipeline
         if tamper is not None and tamper.tampered and self.cfg.tamper_enabled:
             threats.append(Threat("camera_tamper", 70,
                                   f"Camera {tamper.reason} - possible tampering", ts=now))
@@ -133,15 +148,19 @@ class ThreatEngine:
         if postures and self.care is not None and self.care.enabled:
             det_by_track = {d.track_id: d for d in detections if d.track_id is not None}
             for tid, st in postures.items():
-                if not st.lying or tid not in track_by_id:
-                    continue  # only people the tracker currently sees (no "ghost" person-down alerts)
+                if not st.lying or getattr(st, "in_rest_zone", False):
+                    continue
+                vanished_after_fall = st.fell_at is not None and not getattr(st, "visible", True)
+                if tid not in track_by_id and not vanished_after_fall:
+                    continue  # no "ghost" alerts for people who simply left the view
                 det = det_by_track.get(tid)
                 box = det.box if det else None
                 down = st.down_for(now)
                 if down >= self.care.down_seconds:
-                    threats.append(Threat("person_down", 90,
-                                          f"Person #{tid} has been on the floor for {int(down)} s - may need help",
-                                          "person", tid, "", box, now))
+                    msg = (f"Person #{tid} fell and has not been seen getting up for {int(down)} s - may need help"
+                           if vanished_after_fall else
+                           f"Person #{tid} has been on the floor for {int(down)} s - may need help")
+                    threats.append(Threat("person_down", 90, msg, "person", tid, "", box, now))
                 elif st.fell_at is not None and not st.fall_alerted:
                     threats.append(Threat("fall_detected", 80, f"Possible fall: person #{tid} went down suddenly",
                                           "person", tid, "", box, now))
@@ -182,7 +201,7 @@ class ThreatEngine:
             # (tamper is the exception - it matters even when disarmed).
             care_alerts = self.care is not None and self.care.alert_when_disarmed
             for t in threats:
-                if t.kind == "camera_tamper" or (care_alerts and t.kind in self.CARE_KINDS):
+                if t.kind in self.ALWAYS_KINDS or (care_alerts and t.kind in self.CARE_KINDS):
                     self._finalize(t, now)
                     if t.kind == "fall_detected" and t.alert and postures and t.track_id in postures:
                         postures[t.track_id].fall_alerted = True

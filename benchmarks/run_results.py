@@ -789,6 +789,7 @@ Replace this page with measurements from the robot once it is built: the same sc
 """
     if "fall" in r:
         md = add_v2(md, r)
+    md = add_v3v4(md)
     (DOCS / "RESULTS.md").write_text(md, encoding="utf-8")
 
 
@@ -825,8 +826,8 @@ def add_v2(md: str, r: dict) -> str:
 | Person stays down → `person_down` alert (setting: {fa['down_seconds']:.0f} s) | {fa['person_down_after_collapse_s']['n']} | {fa['person_down_after_collapse_s']['median']} s | {fa['person_down_after_collapse_s']['max']} s |
 
 The synthetic people are drawings, so the HIL scenarios use the box-shape signal; the pose model is measured on
-real video above. **Not yet measured:** real falls by real people, which need a recorded, consented dataset
-(e.g. public fall-detection datasets) - the most important validation still to do before relying on care mode.
+real video above. Real falls by real people are evaluated on the public GMDCSA-24 dataset in
+[section 5](#5-v3-real-falls-sound-events-and-autonomy).
 
 ### Evidence integrity
 
@@ -846,6 +847,229 @@ exported bundle verifies with the standalone script on another machine.
 Reproduce with `guardian-drive range` (everything runs on 127.0.0.1).
 """
     return md.replace("\n## What changes on a real Pi", section + "\n## What changes on a real Pi", 1)
+
+
+def _load(name: str) -> dict | None:
+    p = OUT / name
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def _pct(x: float) -> str:
+    return f"{100 * x:.1f}%"
+
+
+def add_v3v4(md: str) -> str:
+    """Sections 5-6 from the dataset and simulation benchmarks (each has its own script)."""
+    fd, fm, se = _load("fall_dataset.json"), _load("fall_model.json"), _load("sound_events.json")
+    nv, pf, fe, rb = _load("navigation.json"), _load("puf.json"), _load("federated.json"), _load("robustness.json")
+    rows, sec = "", ""
+    if fd and fm:
+        cv = fm["cross_validated"]
+        rows += (f"| **v3** Real falls (GMDCSA-24, 160 clips, unseen subjects) | sensitivity **{_pct(cv['sensitivity'])}**, "
+                 f"specificity {_pct(cv['specificity'])}, F1 {cv['f1']} (v2 rules: {_pct(fd['default_all']['sensitivity'])}"
+                 f" sensitivity) |\n")
+    if se:
+        g = se["glass"]
+        rows += (f"| **v3** Glass break (ESC-50, 2000 clips) | AUC {g['auc']}, recall {_pct(g['recall'])} at "
+                 f"{g['false_alarm_rate_pct']}% false alarms; smoke/CO pattern detector: "
+                 f"{se['alarm_pattern']['fired_on']} false alarms |\n")
+    if nv:
+        ms = [m for k, m in nv["missions"].items() if k.startswith("goto")]
+        ok = sum(m["result"].startswith("arrived") for m in ms)
+        rows += (f"| **v3** Autonomous navigation (sim) | {ok}/{len(ms)} missions, localisation error "
+                 f"{max(m['loc_err_mean_m'] for m in ms) * 100:.1f} cm mean (odometry drift up to "
+                 f"{max(m['odom_err_end_m'] for m in nv['missions'].values()) * 100:.0f} cm); self-docked: "
+                 f"{'yes' if nv['missions']['dock'].get('docked') else 'no'} |\n")
+    if pf:
+        rows += (f"| **v4** PUF identity (emulated SRAM, {pf['chips']} chips) | key failures -20..85 °C: "
+                 f"**{max(pf['key_failure_rate'].values()):.0%}**, inter-chip distance {pf['inter_distance_pct']['mean']}%, "
+                 f"clones recovered key {pf['clone_key_recoveries']} |\n")
+    if fe:
+        r = fe["results_by_local_days"]
+        rows += (f"| **v4** Federated baseline, new home after 6 h | AUC **{r['fed_local']['0.25']['auc']}** vs "
+                 f"{r['local_iforest']['0.25']['auc']} local-only (synthetic homes); with DP ε=1: "
+                 f"{r['fed_local_dp1']['0.25']['auc']} |\n")
+    if rb:
+        a = rb["adversarial_patch"]
+        rows += (f"| **v4** Detector robustness | recall under heavy motion blur "
+                 f"{_pct(rb['corruptions']['motion_blur'][2]['recall'])}, very low light "
+                 f"{_pct(rb['corruptions']['low_light'][2]['recall'])}; black-box patch attack "
+                 f"{_pct(a['success_rate'])} success |\n")
+    md = md.replace("\n## 1. AI on real video", rows + "\n## 1. AI on real video", 1)
+
+    if fd and fm:
+        cv, fi = fm["cross_validated"], fm["feature_importance"]
+        top = ", ".join(f"`{k}` {v:.2f}" for k, v in list(fi.items())[:3])
+        folds = " / ".join(f"{_pct(f['test']['sensitivity'])} sens., {_pct(f['test']['specificity'])} spec."
+                           for f in fm["folds"])
+        sec += f"""
+## 5. v3: real falls, sound events and autonomy
+
+### Fall detection on real people (GMDCSA-24)
+
+Dataset: **GMDCSA-24** (Alam, Sufian, Dutta, Leo and Hameed, *Data in Brief* 57, 2024,
+[doi:10.1016/j.dib.2024.110892](https://doi.org/10.1016/j.dib.2024.110892)): {fd['clips']} short clips of
+4 actors in 3 real homes, recorded on a 720p laptop webcam. Using the release's folder labels: {fd['falls']} falls
+and {fd['adl']} activities of daily living, including the hard ones (lying down to sleep, push-ups, picking
+things up). The paper's abstract counts 81 / 79; the clip-level labels used here come from the repository.
+No frames are redistributed; only aggregate numbers are published.
+
+The full on-robot pipeline was replayed on every clip (SSD-MobileNet person detection, tracking, MoveNet pose,
+the fall logic): {fd['frames_analysed']:,} frames, a person was detected in {fd['frames_with_person_pct']}% and the
+pose was confident in {fd['pose_confident_pct']}% of those.
+
+| Detector | Evaluated on | Sensitivity | Specificity | Precision | F1 |
+|---|---|---|---|---|---|
+| v2 rules, default settings | all 160 clips | {_pct(fd['default_all']['sensitivity'])} | {_pct(fd['default_all']['specificity'])} | {_pct(fd['default_all']['precision'])} | {fd['default_all']['f1']} |
+| v2 rules, tuned on subjects 1-2 | subjects 3-4 (unseen) | {_pct(fd['tuned_test']['sensitivity'])} | {_pct(fd['tuned_test']['specificity'])} | {_pct(fd['tuned_test']['precision'])} | {fd['tuned_test']['f1']} |
+| **v3 learned model** (gradient boosting on 2 s windows) | unseen subjects, both folds pooled | **{_pct(cv['sensitivity'])}** | **{_pct(cv['specificity'])}** | {_pct(cv['precision'])} | **{cv['f1']}** |
+
+The rule-based v2 detector was too conservative on real video: it missed two out of three falls (slow,
+partial or sideways falls rarely produce the sharp box/pose change the rules wait for). v3 replaces it with a
+small gradient-boosted model over 12 motion and shape features of the person's track in a 2 s window
+(most important: {top}), exported as plain JSON ({fm['model_bytes'] // 1000} KB, no pickle) and evaluated
+**leave-subjects-out**: train on two actors, test on the other two, then swap (folds: {folds}).
+Median alert latency {cv['latency_median_s']} s after the fall starts. Threshold {fm['final_threshold']}.
+
+Most remaining false alarms were people deliberately lying down on a bed or sofa, which is why v3 adds
+**rest zones**: draw the bed/sofa and "person down" is not raised there (a fall *onto* the floor next to it still is).
+The live tracker also re-identifies a person whose track splits mid-fall and escalates if someone fell and then
+vanished from view (e.g. behind furniture), instead of silently dropping them.
+
+Caveats: 4 actors, staged falls, one camera type. Elderly real-world falls are slower and often partial; collect
+consented data in the target home before relying on it. Care mode is an assistive alert, not a medical device.
+"""
+    if se:
+        g, ex = se["glass"], se.get("glass_experiment_3_windows", {})
+        fa = ", ".join(f"{k.replace('_', ' ')} ({n})" for k, n in g["false_alarm_categories"][:3])
+        sec += f"""
+### Sound events (ESC-50)
+
+Dataset: **ESC-50** (K. J. Piczak, *ESC: Dataset for Environmental Sound Classification*, ACM Multimedia 2015):
+2,000 five-second clips in 50 classes, official 5 folds. The robot listens for:
+
+| Event | Method | Result on ESC-50 |
+|---|---|---|
+| Smoke alarm (T3) / CO alarm (T4) | tone tracking (3-4 kHz) + the standard temporal beep pattern | **{se['alarm_pattern']['fired_on']} false alarms in {se['alarm_pattern']['clips']} clips** (incl. clock alarms, sirens, birds); detects synthetic T3/T4 patterns in tests |
+| Glass breaking | log-mel features + gradient boosting, threshold chosen inside each training fold | AUC **{g['auc']}**, recall {_pct(g['recall'])}, precision {_pct(g['precision'])}, false alarms {g['false_alarm_rate_pct']}% of other clips |
+| Loud noise | level jump above the adaptive background | - |
+
+Glass break is genuinely hard with {g['glass_clips']} positive clips: most false alarms are {fa}. A
+3-window variant raised precision ({_pct(ex.get('precision', 0))}) but lost recall ({_pct(ex.get('recall', 0))}), so the
+1-window model ships. Treat glass break as a hint that sends the robot to look, not as a confirmed break-in.
+ESC-50 contains no smoke/CO alarms, so the alarm detector's *sensitivity* is only tested on synthetic patterns.
+"""
+    if nv:
+        ms = nv["missions"]
+        tab = "\n".join(f"| {k.replace('_', ' ')} | {m['result']} | {m['time_s']} s | {m['loc_err_mean_m'] * 100:.1f} cm |"
+                         f" {m['loc_err_max_m'] * 100:.1f} cm | {m['odom_err_end_m'] * 100:.0f} cm |" for k, m in ms.items())
+        sec += f"""
+### Autonomous navigation (simulation)
+
+The real `Navigator` (occupancy grid, A* on an inflated map, pure pursuit, lidar scan-matching (ICP) against the
+map, AprilTag visual docking) drove a simulated robot through an 8 x 6 m flat in real time, with noisy wheel
+odometry and a simulated 180-beam lidar. Reproduce with `python benchmarks/navigation_sim.py`.
+
+| Mission | Result | Time | Localisation error (mean) | (max) | Raw odometry error at end |
+|---|---|---|---|---|---|
+{tab}
+
+Scan matching keeps the position estimate within a few centimetres while wheel odometry alone drifts by tens of
+centimetres; {nv['localization']['corrections']} corrections were accepted and {nv['localization']['rejected']}
+rejected by the gating rule. In the last mission a box was dropped in front of the robot mid-route: the live lidar
+marked it, the planner routed round it, and the physics recorded zero collisions. Battery-driven auto-docking and
+resuming an interrupted patrol are covered by the tests.
+
+A real robot adds wheel slip, lidar reflections from glass and mirrors, and doors that move; build the map
+on the robot itself and keep the cliff sensors and watchdog as the safety layer underneath.
+"""
+    if pf or fe or rb:
+        sec += "\n## 6. v4: hardware identity, federated learning and robustness\n"
+    if pf:
+        intra = ", ".join(f"{t} °C {v}%" for t, v in pf["intra_distance_pct"].items())
+        sec += f"""
+### PUF device identity
+
+An emulated SRAM PUF ({pf['chips']} chips x {pf['cells']} cells, mismatch + temperature-dependent noise + ageing
+drift) feeds a fuzzy extractor (dark-bit masking + code-offset with a {pf['repetition']}x repetition code) that
+re-derives a {pf['key_bits']}-bit key at every boot; only public helper data is stored. The key seeds the robot's
+Ed25519 identity for challenge-response attestation (`/api/attest`, `guardian-drive puf verify`).
+Reproduce with `python benchmarks/puf_eval.py`.
+
+| Metric | Result | Ideal |
+|---|---|---|
+| Intra-chip distance (reliability) | {intra} | low (SRAM PUFs: ~3-10%) |
+| Inter-chip distance (uniqueness) | {pf['inter_distance_pct']['mean']}% (min {pf['inter_distance_pct']['min']}%, max {pf['inter_distance_pct']['max']}%) | 50% |
+| Bit aliasing | {pf['bit_aliasing_pct']['mean']}% ± {pf['bit_aliasing_pct']['std']}% | 50% |
+| Key reconstruction failures, -20 to 85 °C | {max(pf['key_failure_rate'].values()):.0%} | 0 |
+| ... after 5 years of simulated ageing | {pf['aged_5y_failures']} | 0 |
+| Another chip given the stolen helper data | {pf['clone_key_recoveries']} keys recovered | 0 |
+
+This is an emulation: a Raspberry Pi does not expose its SRAM power-up state, so on hardware the bits come from
+an external SRAM or a microcontroller that dumps its uninitialised RAM (`SramDumpPuf`). The ageing result shows
+why real deployments re-enrol or use a stronger code (BCH) for long lifetimes.
+"""
+    if fe:
+        r = fe["results_by_local_days"]
+        names = {"local_iforest": "Local Isolation Forest (v1/v2 model)", "local_gaussian": "Local Gaussian baseline",
+                 "fed_local": "**Federated prior + local**", "fed_local_dp1": "Federated + local, DP ε = 1",
+                 "fed_local_dp05": "Federated + local, DP ε = 0.5"}
+        days = ["0.25", "1", "3", "7"]
+        tab = "\n".join(f"| {names[k]} | " + " | ".join(f"{r[k][d]['auc']} / {r[k][d]['tpr_at_1pct_fpr']}" for d in days)
+                         + " |" for k in names)
+        sec += f"""
+### Federated anomaly learning
+
+Each home keeps per-time-of-day sufficient statistics (count, sum, sum of outer products) of clipped activity
+features. Homes add Gaussian noise (differential privacy) and pairwise masks that cancel only in the sum (secure
+aggregation; max relative error after unmasking {fe['secure_aggregation_max_rel_error']:.0e}); the server learns
+only the total. A new home starts from that federated prior and shrinks towards its own data.
+
+Evaluated on {fe['setup']['test_homes']} new homes ({fe['setup']['anomalies_per_test_home']} injected intrusions and
+loitering windows each, 7 test days) after a federation of {fe['setup']['train_homes']} homes. Cells are
+**AUC / detection rate at 1% false positives**. Reproduce with `python benchmarks/federated_sim.py`.
+
+| Model | 6 h of local data | 1 day | 3 days | 7 days |
+|---|---|---|---|---|
+{tab}
+
+The federated prior removes the cold start: useful detection from the first hours instead of after days. DP costs
+accuracy early (ε = 0.5 is expensive) and matters less as local data grows. The local Gaussian dips on days 1-3
+because it has not yet seen a weekend. **The homes are synthetic** (4 household routines with jitter); real
+households are messier, so treat the size of the gap as indicative.
+"""
+    if rb:
+        c = rb["corruptions"]
+
+        def cell(k, i):
+            row = c[k][i]
+            t = _pct(row["recall"])
+            return t + (f" ({_pct(row['with_clahe']['recall'])} with CLAHE)" if "with_clahe" in row else "")
+        tab = "\n".join(f"| {k.replace('_', ' ')} | " + " | ".join(cell(k, i) for i in range(3)) + " |" for k in c)
+        a = rb["adversarial_patch"]
+        sec += f"""
+### Detector robustness and an adversarial patch
+
+{rb['setup']['frames']} frames of the pedestrian video, {rb['setup']['pseudo_label_people']} people. Labels are the
+detector's own confident boxes on the clean frame, so this measures **degradation relative to clean**.
+Reproduce with `python benchmarks/robustness.py`.
+
+| Corruption | Mild | Medium | Severe |
+|---|---|---|---|
+{tab}
+
+- **Darkness and motion blur are the real enemies.** Below about 10% of normal light, or with a 25-pixel blur,
+  the detector sees almost nobody. Software contrast enhancement (CLAHE) recovers fog but not darkness, so the
+  answer is hardware: a NoIR camera with IR illuminators, a faster shutter, and the tamper detector flagging a
+  dark or blurred view (already in place).
+- **Black-box adversarial patch:** a random-search attack using only the detector's output scores hid
+  {_pct(a['success_rate'])} of people within {a['query_budget']} queries (median {a['median_queries_when_successful']}
+  queries when it worked) with a patch of ~{a['mean_patch_px']:.0f} px on the torso; a random patch of the
+  same size hid {_pct(a['random_patch_success_rate'])}. This is a digital attack with unlimited query access, an
+  upper bound on a real attacker, but it is a reason not to rely on the person detector alone: sound events,
+  the activity-anomaly model (fed by raw scene motion) and a second viewpoint (v4 camera link) do not depend on it.
+"""
+    return md.replace("\n## What changes on a real Pi", sec + "\n## What changes on a real Pi", 1)
 
 
 if __name__ == "__main__":

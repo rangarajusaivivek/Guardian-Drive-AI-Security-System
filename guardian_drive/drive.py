@@ -56,6 +56,9 @@ class DriveController:
         self._distance = math.inf
         self.watchdog_stops = 0
         self.blocked_commands = 0
+        self.last_manual = 0.0          # monotonic time of the last manual (dashboard) command
+        self.cliff = None               # v3: object with state() -> (front_cliff, rear_cliff)
+        self.cliff_stops = 0
         self._running = True
         self._patrol_thread: threading.Thread | None = None
         self._patrol_stop = threading.Event()
@@ -81,8 +84,19 @@ class DriveController:
             left = right = 0.0  # NaN/inf must never reach min/max (min(1, nan) == 1 -> full speed!)
         left = max(-1.0, min(1.0, left)) * cap
         right = max(-1.0, min(1.0, right)) * cap
+        front_cliff, rear_cliff = (False, False)
+        if self.cliff is not None:
+            try:
+                front_cliff, rear_cliff = self.cliff.state()
+            except Exception:
+                front_cliff = rear_cliff = True  # sensor failure: fail safe, no translation
         if self._estop:
             left = right = 0.0
+        elif (front_cliff and (left + right) > 0.05) or (rear_cliff and (left + right) < -0.05):
+            # No floor ahead (stairs): never drive towards it; turning in place is still allowed.
+            turn = (left - right) / 2
+            left, right = turn, -turn
+            self.cliff_stops += 1
         elif self.obstacle and (left + right) > 0.05:
             # Block the forward component only; allow spinning away from the obstacle.
             turn = (left - right) / 2
@@ -93,6 +107,8 @@ class DriveController:
 
     def command(self, left: float, right: float, *, manual: bool = True) -> tuple[float, float]:
         """Drive with wheel speeds in [-1, 1]. Manual input cancels patrol."""
+        if manual:
+            self.last_manual = time.monotonic()
         if manual and self.patrolling:
             self.stop_patrol()
         with self._lock:
@@ -144,9 +160,18 @@ class DriveController:
                     self.motors.stop()
                     self.watchdog_stops += 1
                     log.info("Watchdog stop: no drive command for %.0f ms", timeout * 1000)
-                elif moving and self.obstacle and (left + right) > 0.05:
+                elif moving and ((self.obstacle and (left + right) > 0.05) or self._cliff_now(left, right)):
                     self._apply(left / max(self.cfg.max_speed, 1e-6), right / max(self.cfg.max_speed, 1e-6))
             time.sleep(0.02)
+
+    def _cliff_now(self, left: float, right: float) -> bool:
+        if self.cliff is None:
+            return False
+        try:
+            f, r = self.cliff.state()
+        except Exception:
+            return True
+        return (f and (left + right) > 0.05) or (r and (left + right) < -0.05)
 
     # ------------------------------------------------------------------
     @property

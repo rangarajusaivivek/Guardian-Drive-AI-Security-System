@@ -162,3 +162,9 @@ details.panel summary { cursor: pointer; color: var(--muted); font-size: 12px; t
 .bad-text { color: var(--crit); }
 .event-meta .clip-btn { margin-left: 0; }
 .login-card input[hidden], .login-card label[hidden] { display: none; }
+
+/* v3 map panel */
+.map-canvas { width: 100%; height: auto; background: #111; border-radius: 6px; image-rendering: pixelated; }
+.nav-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.nav-controls select { flex: 1 1 100%; padding: 6px; background: var(--panel); color: inherit;
+  border: 1px solid var(--line); border-radius: 6px; }

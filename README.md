@@ -1,7 +1,7 @@
 # Guardian Drive: AI Security System (Raspberry Pi)
 
 [![CI](https://github.com/rangarajusaivivek/Guardian-Drive-AI-Security-System/actions/workflows/ci.yml/badge.svg)](https://github.com/rangarajusaivivek/Guardian-Drive-AI-Security-System/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-2.0-blue) ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![Version](https://img.shields.io/badge/version-4.0-blue) ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 A mobile security robot that watches, thinks and alerts. A Raspberry Pi drives a camera car, runs a neural network on the live video, tracks people over time, scores threats in real time, learns what "normal" looks like with machine learning, and pushes alerts with snapshots to your phone. You control and monitor it from a hardened, password-protected web dashboard.
 
@@ -40,7 +40,33 @@ A mobile security robot that watches, thinks and alerts. A Raspberry Pi drives a
 | **Attack lab** | `guardian-drive range` emulates the original 2017 firmware and runs the same 7 attacks against it and against Guardian Drive, all on localhost. Result: **original 6/7 compromised, Guardian Drive 0/7.** See [docs/RANGE.md](docs/RANGE.md). |
 | **Automation** | GitHub Actions runs the tests on Linux and Windows, the attack lab, bandit static analysis, a dependency audit, benchmarks and a Docker build with a smoke test. `docker compose up` gives a full demo. |
 
-The plan for v3 (autonomy) and v4 (fleet and research) is on the [roadmap whiteboard](https://claude.ai/artifact/V6fL7jS8PX9U4pL1zUfuys).
+## New in v3: autonomy, real-world fall data and sound
+
+<img src="docs/images/map-panel.png" alt="Robot and map panel: occupancy map, robot pose, planned path to the bedroom, battery and mission buttons" width="320" align="right">
+
+| | |
+|---|---|
+| **Fall detection trained on real falls** | The v2 rules caught only 1 in 3 real falls on the public **GMDCSA-24** dataset. v3 ships a small learned model (gradient boosting, 50 KB JSON) that catches **78.5% of falls at 85.2% specificity on people it never saw in training**. Rest zones (bed, sofa) stop "person down" alerts where lying down is normal. |
+| **Maps and drives itself** | Lidar occupancy map, A* path planning, lidar scan-matching localisation (about 1 cm error in simulation while wheel odometry drifts by tens of cm), and live obstacle avoidance. Send it to a room, patrol rooms, or cancel from the dashboard map. |
+| **Self-docking and charging** | Finds its dock by an AprilTag, docks visually, goes to charge on its own when the battery is low, and resumes the patrol afterwards. |
+| **Safety sensors** | Cliff sensors stop it at stairs (fail-safe), and an IMU detects being picked up (theft) or tipped over. Both alert even when disarmed. |
+| **Hears the house** | Recognises the standard **smoke (T3) and CO (T4) alarm patterns** (0 false alarms on 2,000 ESC-50 clips), glass breaking, and sudden loud noises. |
+| **Alerts when the Wi-Fi is down** | Falls back to SMS over a cellular modem and to authenticated LoRa radio, with an outbox that delivers queued alerts when the connection returns. |
+| **AI accelerator** | Optional Coral Edge TPU, with automatic CPU fallback. |
+
+<br clear="right">
+
+## New in v4: fleet, identity and research
+
+| | |
+|---|---|
+| **Fixed cameras dispatch the robot** | Any camera (another Guardian Drive, Frigate, Home Assistant, an ESP32 with a PIR sensor) sends an HMAC-signed alert; the robot drives there and reports **confirmed intruder** or **nothing found**. |
+| **Hardware-rooted identity (PUF)** | An SRAM PUF and fuzzy extractor re-derive the robot's key at every boot, so it is never stored. The robot proves who it is and which firmware it runs with signed challenge-response attestation. |
+| **Federated anomaly learning** | Homes share only noisy, masked statistics (differential privacy and secure aggregation). A new home gets useful anomaly detection in hours instead of days: AUC 0.991 after 6 h vs 0.735 for the local model (synthetic homes). |
+| **Adversarial robustness study** | Measured how the detector fails under noise, blur, darkness, fog and JPEG, and under a black-box adversarial patch. Darkness and motion blur are the real weaknesses, which points to IR lighting rather than software. |
+| **Outdoor GPS** | NMEA parsing, geofence alerts, and live position when a lifted robot is being carried away. |
+
+The roadmap is on the [roadmap whiteboard](https://claude.ai/artifact/V6fL7jS8PX9U4pL1zUfuys).
 
 ## Quick start: on your laptop, no hardware
 
@@ -55,7 +81,7 @@ guardian-drive download-model           # detection (6 MB) + pose (3 MB) models
 guardian-drive run --sim                # simulated robot + synthetic scene
 ```
 
-The first run prints a one-time dashboard password and creates a self-signed TLS certificate. Open **https://localhost:8443**. Your browser will warn about the self-signed certificate; that's expected. Use the **Simulator** panel to send in an intruder, make a person fall, cover the camera or place an obstacle.
+The first run prints a one-time dashboard password and creates a self-signed TLS certificate. Open **https://localhost:8443**. Your browser will warn about the self-signed certificate; that's expected. Use the **Simulator** panel to send in an intruder, make a person fall, cover the camera, drop an obstacle, sound a smoke alarm, break glass, pick the robot up or drain its battery. The **Robot & map** panel sends the robot to rooms in the simulated flat.
 
 Other ways to run it:
 
@@ -66,8 +92,10 @@ guardian-drive run --video path/to/clip.mp4   # any video file (loops)
 guardian-drive selftest                       # check camera, model, motors, sensor
 guardian-drive range                          # attack lab: original design vs Guardian Drive
 guardian-drive evidence verify                # check the signed evidence chain
+guardian-drive link-camera porch --place front_door   # v4: let a fixed camera dispatch the robot
+guardian-drive puf evaluate                   # v4: PUF reliability / uniqueness metrics
 docker compose up --build                     # the whole thing in a container
-python -m pytest                              # 75 tests
+python -m pytest                              # 104 tests
 ```
 
 ![Simulator mode](docs/images/simulator.jpg)
@@ -86,7 +114,7 @@ python -m pytest                              # 75 tests
 
 ## Results
 
-> Simulation results, not from a physical robot yet. The AI was measured on real video on a desktop-class CPU (2-core Xeon). Drive and alert behaviour comes from a **hardware-in-the-loop simulation**: the real Raspberry Pi GPIO driver code runs on simulated pins with an emulated HC-SR04. Full methodology and Pi caveats are in **[docs/RESULTS.md](docs/RESULTS.md)**. Reproduce with `python benchmarks/run_results.py`.
+> Simulation and dataset results, not from a physical robot yet. The AI was measured on real video and on two public datasets (GMDCSA-24 real falls, ESC-50 sounds) on a desktop-class CPU (2-core Xeon). Drive, navigation and alert behaviour comes from **hardware-in-the-loop and robot simulation**: the real Raspberry Pi GPIO driver code runs on simulated pins, and the real navigation stack drives a simulated robot. The PUF is emulated and the federated homes are synthetic. Full methodology and caveats are in **[docs/RESULTS.md](docs/RESULTS.md)**.
 
 | Capability | Result |
 |---|---|
@@ -104,6 +132,13 @@ python -m pytest                              # 75 tests
 | **v2** Pose estimation per person (standing people classified upright) | 4.9 ms (100%) |
 | **v2** Encrypt + sign + store an alert snapshot / verify 500 chain entries | 2.8 ms / 0.09 s |
 | **v2** Attack lab: 7 attacks | original design **6/7 compromised**, Guardian Drive **0/7** |
+| **v3** Real falls (GMDCSA-24, leave-subjects-out) | sensitivity **78.5%**, specificity 85.2%, F1 0.81 (v2 rules: 32.9% sensitivity) |
+| **v3** Smoke/CO alarm pattern detector (ESC-50, 2,000 clips) | **0 false alarms** |
+| **v3** Glass break (ESC-50, 5-fold) | AUC 0.976; recall 42.5% at 1.2% false alarms |
+| **v3** Autonomous navigation + docking (simulation) | 5/5 goto missions and self-docked; localisation error ~1 cm vs up to 35 cm odometry drift; 0 collisions |
+| **v4** PUF key reconstruction, -20 to 85 °C (emulated, 20 chips) | **0 failures**; 50.1% inter-chip distance; clones recover 0/190 keys |
+| **v4** Federated baseline: new home after 6 h (synthetic homes) | AUC **0.991** vs 0.735 local-only; 0.976 with DP ε = 1 |
+| **v4** Detector under heavy blur / near-darkness / adversarial patch | 10% / 0.3% recall; patch hides 20% of people |
 
 ![Motor outputs read back from simulated GPIO pins](docs/images/pin_trace.png)
 
@@ -171,17 +206,17 @@ Full threat model, the attack analysis of the original design, and residual risk
 
 | Layer | How |
 |---|---|
-| Unit and integration | 75 pytest tests: drive safety, HIL GPIO, vision, care mode, threats, ML, evidence tampering, 2FA, auth, API, WebSocket, attack lab |
+| Unit and integration | 104 pytest tests: drive safety, HIL GPIO, vision, care mode, threats, ML, evidence tampering, 2FA, auth, API, WebSocket, attack lab, navigation, sound, backup alerts, camera link, PUF, federated aggregation, GPS |
 | Hardware-in-the-loop | real gpiozero driver code on mock pins and an emulated HC-SR04 (`guardian-drive run --hil`) |
 | Security | `guardian-drive range` (fails CI if Guardian Drive is compromised by any attack), bandit, pip-audit |
-| Performance | `benchmarks/run_results.py` regenerates [docs/RESULTS.md](docs/RESULTS.md) |
+| Performance and research | `benchmarks/run_results.py` regenerates [docs/RESULTS.md](docs/RESULTS.md); dataset, navigation, PUF, federated and robustness benchmarks each have their own script in `benchmarks/` |
 | Packaging | Docker image built and smoke-tested on every push |
 
 ## Project layout
 
 ```
 guardian_drive/
-  __main__.py        CLI: run, set-password, download-model, gen-cert, train-anomaly, selftest
+  __main__.py        CLI: run, set-password, download-model, gen-cert, train-anomaly, selftest, link-camera, puf
   config.py          TOML config with typed defaults
   pipeline.py        real-time orchestrator, overlay rendering, event bus
   drive.py           motor safety layer: watchdog, obstacle stop, e-stop, patrol
@@ -190,12 +225,17 @@ guardian_drive/
   range/             v2: legacy firmware emulation + attack scorecard (localhost only)
   storage.py         SQLite events + audit log, snapshots, retention
   alerts.py          ntfy / webhook notifications (background thread)
-  hardware/          camera (picamera2 / OpenCV / synthetic), motors, ultrasonic sensor
-  vision/            TFLite detector, motion detector, tracker, tamper detector, posture/fall (v2)
-  security/          threat engine, zones, Isolation Forest anomaly model
+  alerts_backup.py   v3: SMS / LoRa backup channels + outbox
+  audio.py           v3: smoke/CO alarm patterns, glass-break model, loudness
+  autonomy/          v3: sim world, occupancy grid + A*, ICP localisation, AprilTag docking, navigator
+  camera_link.py     v4: HMAC-signed fixed-camera alerts -> investigations
+  hardware/          camera, motors, ultrasonic; v3 lidar, encoders, IMU, battery, cliff; v4 GPS
+  vision/            TFLite detector (+ Edge TPU), motion, tracker, tamper, posture, learned fall model (v3)
+  security/          threat engine, zones, anomaly model; v4 PUF identity, federated learning
   web/               FastAPI app, auth, TOTP 2FA, static dashboard (vanilla JS, strict CSP)
-tests/               75 tests
-benchmarks/          run_results.py: reproduces docs/RESULTS.md
+tests/               104 tests
+benchmarks/          run_results.py (docs/RESULTS.md) + fall, sound, navigation, PUF, federated, robustness
+models/              fall_gbm.json, glass_gbm.json (v3, JSON - no pickle); detection models are downloaded
 scripts/install.sh   one-shot Raspberry Pi installer
 .github/workflows/   CI: tests (Linux + Windows), attack lab, bandit, pip-audit, benchmarks, Docker
 Dockerfile, docker-compose.yml, Makefile
@@ -215,15 +255,18 @@ Copy `config/guardian.example.toml` to `config/guardian.toml`. Every option is c
 - `[care] down_seconds`, `alert_when_disarmed`: fall detection (v2)
 - `[privacy] blur_people`, `[[privacy.masks]]`: privacy (v2), also editable in the dashboard
 - `[evidence] encrypt`, `clips`, `retention_days`: evidence (v2)
+- `[autonomy]`: lidar port, encoder pins, cliff pins, battery thresholds, `[[autonomy.places]]` (v3)
+- `[audio]`, and `[alerts] sms_port / lora_port` for backup alerts (v3)
+- `[v4]`: linked cameras, GPS geofence, PUF identity
 
 Secrets (the password hash, and optional `ntfy_token` / `webhook_secret`) live in `data/secrets.toml`, which is git-ignored.
 
 ## Roadmap
 
-See the [roadmap whiteboard](https://claude.ai/artifact/V6fL7jS8PX9U4pL1zUfuys). Next is **v3: true autonomy**: self-docking and charging, lidar mapping with ROS 2 Nav2, cliff sensors, a cellular or LoRa alert backup, sound events and an AI accelerator. After that, **v4** covers fleet coordination with fixed cameras, PUF-based device identity, federated anomaly learning and adversarial robustness.
+See the [roadmap whiteboard](https://claude.ai/artifact/V6fL7jS8PX9U4pL1zUfuys). v1 to v4 are built and tested in simulation. The next step is the physical robot: build it from [docs/HARDWARE.md](docs/HARDWARE.md), map a real home, and replace the simulated numbers in RESULTS with measured ones. Research follow-ups: a real SRAM PUF source, a BCH-code fuzzy extractor for long lifetimes, dropout-tolerant secure aggregation, and IR night vision.
 
 ## License
 
-MIT © 2026 Rangaraju Sai Vivek. The detection model is from [google-coral/test_data](https://github.com/google-coral/test_data) (Apache-2.0) and is downloaded at install time, not bundled.
+MIT © 2026 Rangaraju Sai Vivek. The detection and pose models are from [google-coral/test_data](https://github.com/google-coral/test_data) (Apache-2.0) and are downloaded at install time, not bundled. The fall and glass-break models in `models/` were trained by this project on GMDCSA-24 (Alam et al., 2024) and ESC-50 (Piczak, 2015); no dataset media is included in this repository. ESC-50 is licensed CC BY-NC 3.0, so treat `models/glass_gbm.json` as non-commercial (see [models/README.md](models/README.md)).
 
 Use this system only to monitor property you own or are authorised to protect. Follow local laws on video recording and notify people where required.

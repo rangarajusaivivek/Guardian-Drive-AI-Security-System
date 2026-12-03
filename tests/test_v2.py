@@ -319,3 +319,67 @@ def test_one_fall_alert_per_episode(cfg):
         n_alerts += sum(1 for x in eng.evaluate([d], tr.confirmed(), postures=st, now=t) if x.alert and x.kind == "fall_detected")
         t += 0.1
     assert n_alerts == 1
+
+
+# ------------------------------------------------------------------ v3: learned fall model
+def test_gbm_json_export_matches_sklearn():
+    from sklearn.ensemble import GradientBoostingClassifier
+    from guardian_drive.vision.fall_model import FEATURES, FallClassifier, export_gbm
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(400, len(FEATURES)))
+    y = (X[:, 2] + 0.5 * X[:, 0] > 0.3).astype(int)
+    g = GradientBoostingClassifier(n_estimators=30, max_depth=3, random_state=0).fit(X, y)
+    m = FallClassifier(export_gbm(g, 0.5))
+    ours = np.array([m.proba(x) for x in X[:50]])
+    assert np.allclose(ours, g.predict_proba(X[:50])[:, 1], atol=1e-5)
+
+
+def test_shipped_fall_model_loads_and_scores():
+    from pathlib import Path
+    from guardian_drive.vision.fall_model import FallClassifier, window_features
+    p = Path(__file__).resolve().parents[1] / "models" / "fall_gbm.json"
+    m = FallClassifier.load(p)
+    standing = [(i * 0.1, (0.4, 0.2, 0.5, 0.9), 3.0, 0.9) for i in range(20)]
+    falling = standing[:10] + [(1.0 + i * 0.1, (0.3, 0.2 + i * 0.07, 0.4 + i * 0.03, 0.9), 10 + i * 8, 0.8)
+                               for i in range(10)]
+    ps = m.proba(window_features(standing, 640, 480, 1.9))
+    pf = m.proba(window_features(falling, 640, 480, 1.9))
+    assert pf > ps and ps < m.threshold
+
+
+def test_rest_zone_suppresses_care_alerts(cfg):
+    zones = parse_zones([{"name": "Bed", "points": [[0, 0.5], [1, 0.5], [1, 1], [0, 1]]}])
+    cfg.care.down_seconds = 2
+    fd, tr = FallDetector(None, rest_zones=zones), Tracker()
+    states, t = _walk_then_fall(fd, tr, 4000.0, 3.0)
+    st = next(iter(states.values()))
+    assert st.in_rest_zone and st.fell_at is None
+    threats = ThreatEngine(cfg.threats, [], cfg.care).evaluate([], tr.confirmed(), postures=states, now=t)
+    assert not [x for x in threats if x.kind in ("fall_detected", "person_down")]
+
+
+def test_fallen_person_who_vanishes_escalates(cfg):
+    """People lying on the floor are often no longer detected: a fall followed by disappearance
+    must still escalate to person_down if they are not seen getting up."""
+    cfg.care.down_seconds = 2
+    fd, tr = FallDetector(None), Tracker()
+    eng = ThreatEngine(cfg.threats, [], cfg.care)
+    states, t = _walk_then_fall(fd, tr, 5000.0, 0.6)
+    assert next(iter(states.values())).fell_at is not None
+    for k in range(30):  # 3 s with no detections at all
+        tr.update([], t)
+        states = fd.update(FRAME, [], t)
+        t += 0.1
+    threats = eng.evaluate([], tr.confirmed(), postures=states, now=t)
+    down = [x for x in threats if x.kind == "person_down"]
+    assert down and "not been seen getting up" in down[0].message
+
+
+def test_track_split_mid_fall_keeps_history():
+    fd = FallDetector(None)
+    a = Detection("person", 0.9, (0.4, 0.3, 0.48, 0.9), track_id=1)
+    fd.update(FRAME, [a], 0.0)
+    fd.update(FRAME, [], 0.2)  # detector misses a frame, tracker gives the person a new id
+    b = Detection("person", 0.9, (0.39, 0.32, 0.49, 0.9), track_id=7)
+    st = fd.update(FRAME, [b], 0.4)
+    assert 7 in st and 1 not in st and len(st[7].history) == 2

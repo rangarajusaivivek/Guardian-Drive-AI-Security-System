@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "guardian-drive"
-version = "2.0.0"
+version = "4.0.0"
 description = "Guardian Drive - AI security robot for Raspberry Pi: real-time threat detection, secure remote driving, live video."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -16,6 +16,7 @@ dependencies = [
     "numpy>=1.24",
     "opencv-python-headless>=4.8",
     "scikit-learn>=1.3",
+    "scipy>=1.10",
     "joblib>=1.3",
     "httpx>=0.27",
     "cryptography>=41",
@@ -26,6 +27,8 @@ dependencies = [
 [project.optional-dependencies]
 # Installed on the Raspberry Pi only (scripts/install.sh handles this).
 pi = ["gpiozero>=2.0"]
+# v3/v4 robot add-ons: lidar, IMU/battery (I2C), modem/LoRa/GPS (serial), microphone
+robot = ["gpiozero>=2.0", "pyserial>=3.5", "smbus2>=0.4", "rplidar-roboticia>=0.9", "sounddevice>=0.4"]
 dev = ["pytest>=8", "gpiozero>=2.0", "matplotlib>=3.7"]
 # Optional: QR code in the terminal for `guardian-drive setup-2fa`
 qr = ["qrcode>=7"]

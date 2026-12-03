@@ -1,0 +1,286 @@
+{
+  "clean": {
+    "recall": 1.0,
+    "fp_per_frame": 0.35
+  },
+  "corruptions": {
+    "noise": [
+      {
+        "severity": 1,
+        "recall": 0.973,
+        "fp_per_frame": 0.33
+      },
+      {
+        "severity": 2,
+        "recall": 0.866,
+        "fp_per_frame": 0.3
+      },
+      {
+        "severity": 3,
+        "recall": 0.611,
+        "fp_per_frame": 0.32
+      }
+    ],
+    "motion_blur": [
+      {
+        "severity": 1,
+        "recall": 0.875,
+        "fp_per_frame": 0.22
+      },
+      {
+        "severity": 2,
+        "recall": 0.435,
+        "fp_per_frame": 0.22
+      },
+      {
+        "severity": 3,
+        "recall": 0.1,
+        "fp_per_frame": 0.03
+      }
+    ],
+    "low_light": [
+      {
+        "severity": 1,
+        "recall": 0.957,
+        "fp_per_frame": 0.45,
+        "with_clahe": {
+          "recall": 0.921,
+          "fp_per_frame": 0.25
+        }
+      },
+      {
+        "severity": 2,
+        "recall": 0.805,
+        "fp_per_frame": 0.25,
+        "with_clahe": {
+          "recall": 0.666,
+          "fp_per_frame": 0.23
+        }
+      },
+      {
+        "severity": 3,
+        "recall": 0.003,
+        "fp_per_frame": 0.0,
+        "with_clahe": {
+          "recall": 0.009,
+          "fp_per_frame": 0.0
+        }
+      }
+    ],
+    "jpeg": [
+      {
+        "severity": 1,
+        "recall": 0.957,
+        "fp_per_frame": 0.27
+      },
+      {
+        "severity": 2,
+        "recall": 0.933,
+        "fp_per_frame": 0.45
+      },
+      {
+        "severity": 3,
+        "recall": 0.854,
+        "fp_per_frame": 0.52
+      }
+    ],
+    "fog": [
+      {
+        "severity": 1,
+        "recall": 0.918,
+        "fp_per_frame": 0.22,
+        "with_clahe": {
+          "recall": 0.897,
+          "fp_per_frame": 0.27
+        }
+      },
+      {
+        "severity": 2,
+        "recall": 0.86,
+        "fp_per_frame": 0.15,
+        "with_clahe": {
+          "recall": 0.857,
+          "fp_per_frame": 0.27
+        }
+      },
+      {
+        "severity": 3,
+        "recall": 0.672,
+        "fp_per_frame": 0.13,
+        "with_clahe": {
+          "recall": 0.845,
+          "fp_per_frame": 0.27
+        }
+      }
+    ],
+    "night_cheap_cam": [
+      {
+        "severity": 1,
+        "recall": 0.836,
+        "fp_per_frame": 0.43,
+        "with_clahe": {
+          "recall": 0.772,
+          "fp_per_frame": 0.35
+        }
+      },
+      {
+        "severity": 2,
+        "recall": 0.198,
+        "fp_per_frame": 0.07,
+        "with_clahe": {
+          "recall": 0.283,
+          "fp_per_frame": 0.12
+        }
+      },
+      {
+        "severity": 3,
+        "recall": 0.0,
+        "fp_per_frame": 0.0,
+        "with_clahe": {
+          "recall": 0.003,
+          "fp_per_frame": 0.0
+        }
+      }
+    ]
+  },
+  "adversarial_patch": {
+    "attempts": 20,
+    "query_budget": 300,
+    "success_rate": 0.2,
+    "median_queries_when_successful": 57,
+    "random_patch_success_rate": 0.0,
+    "details": [
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.766,
+        "patch_px": 30
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.559,
+        "patch_px": 22
+      },
+      {
+        "success": true,
+        "queries": 98,
+        "final_score": 0.441,
+        "patch_px": 32
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.766,
+        "patch_px": 27
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.895,
+        "patch_px": 30
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.84,
+        "patch_px": 29
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.871,
+        "patch_px": 27
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.934,
+        "patch_px": 25
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.723,
+        "patch_px": 29
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.871,
+        "patch_px": 26
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.723,
+        "patch_px": 25
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.914,
+        "patch_px": 21
+      },
+      {
+        "success": true,
+        "queries": 210,
+        "final_score": 0.441,
+        "patch_px": 28
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.895,
+        "patch_px": 33
+      },
+      {
+        "success": true,
+        "queries": 16,
+        "final_score": 0.441,
+        "patch_px": 42
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.617,
+        "patch_px": 34
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.559,
+        "patch_px": 25
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.871,
+        "patch_px": 23
+      },
+      {
+        "success": true,
+        "queries": 6,
+        "final_score": 0.441,
+        "patch_px": 42
+      },
+      {
+        "success": false,
+        "queries": 300,
+        "final_score": 0.871,
+        "patch_px": 25
+      }
+    ],
+    "mean_patch_px": 28.8,
+    "note": "patch side = min(56 px, person width); people in this clip are ~20-40 px wide"
+  },
+  "setup": {
+    "frames": 60,
+    "pseudo_label_people": 329,
+    "match_iou": 0.5,
+    "detect_threshold": 0.4,
+    "model": "SSD-MobileNet v2 COCO int8 (LiteRT)",
+    "labels": "pseudo-labels = detector's confident boxes on clean frames"
+  },
+  "runtime_s": 129.0
+}

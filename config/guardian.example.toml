@@ -30,6 +30,8 @@ threads = 4
 watch_labels = ["person", "car", "motorcycle", "bicycle", "truck", "dog", "backpack", "handbag", "suitcase", "knife", "baseball bat"]
 # Run detection on every Nth frame (Pi 4 runs SSD-MobileNet at ~8-12 fps).
 every_n_frames = 2
+# v3: "cpu" or "edgetpu" (Coral USB Accelerator; run `guardian-drive download-model --edgetpu`)
+accelerator = "cpu"
 
 [threats]
 # Quiet hours: activity in this window is scored higher (24h clock, can wrap midnight).
@@ -91,6 +93,11 @@ ntfy_url = ""
 # Any JSON webhook (Discord, Slack, Home Assistant, n8n ...)
 webhook_url = ""
 attach_snapshot = true
+# v3 backup channels, used only when the internet is unreachable (alerts also queue in data/outbox.jsonl)
+sms_port = ""                # e.g. "/dev/ttyUSB2" (SIM7600 / SIM800, GSM AT commands)
+sms_numbers = []             # e.g. ["+15551234567"] - critical and high alerts only
+lora_port = ""               # e.g. "/dev/ttyUSB1" (REYAX RYLR998); set lora_secret in data/secrets.toml
+lora_address = 0             # address of the base-station module
 
 # --------------------------------------------------------------------------- v2
 [care]
@@ -101,6 +108,11 @@ down_seconds = 15            # lying this long -> "person down" alert
 fall_window_seconds = 2.0    # upright -> lying this fast -> "possible fall"
 lying_angle = 55             # torso angle from vertical (degrees) that counts as lying
 alert_when_disarmed = true   # care alerts fire even when security is disarmed
+use_learned_model = true     # v3: classifier trained on real falls (models/fall_gbm.json)
+# Where lying down is normal - no person-down alerts there. Normalised polygons, like zones.
+# [[care.rest_zones]]
+# name = "Bed"
+# points = [[0.05, 0.55], [0.45, 0.55], [0.45, 0.95], [0.05, 0.95]]
 
 [privacy]
 # "off" | "stream" (live view blurs people unless a threat is active) | "everywhere" (stored evidence too)
@@ -116,3 +128,52 @@ clips = true                 # short video clip around every alert
 clip_seconds_before = 5
 clip_seconds_after = 5
 retention_days = 30
+
+# --------------------------------------------------------------------------- v3
+[autonomy]
+# Mapping, navigation, self-docking, battery and safety sensors. In --sim mode a simulated flat is used.
+enabled = true
+map_path = "data/map.npz"
+patrol_places = ["living_room", "front_door", "hallway", "kitchen", "bedroom"]
+max_speed = 0.6
+low_battery_pct = 20         # suspend the mission and go to the dock
+resume_battery_pct = 90      # resume a suspended patrol
+lidar_port = "/dev/ttyUSB0"  # RPLidar A1/C1
+encoder_pins = []            # [left_a, left_b, right_a, right_b], e.g. [16, 26, 22, 25]
+ticks_per_m = 2000.0
+cliff_front_pin = 0          # downward IR sensors, e.g. 20 (0 = not fitted)
+cliff_rear_pin = 0           # e.g. 21
+imu = true                   # MPU-6050 on I2C: lifted / tipped / impact
+battery_monitor = "ina219"   # "ina219" | "none"
+i2c_bus = 1
+# Rooms on your map (metres, radians). Needed on a real robot; the simulator has its own.
+# [[autonomy.places]]
+# name = "dock_approach"
+# x = 0.6
+# y = 0.95
+# theta = -1.5708
+# [[autonomy.places]]
+# name = "kitchen"
+# x = 6.2
+# y = 1.5
+
+[audio]
+# Smoke/CO alarm patterns, glass break, sudden loud noise (USB microphone).
+enabled = true
+device = ""                  # sounddevice input name or index; "" = default
+glass_model_path = "models/glass_gbm.json"
+
+# --------------------------------------------------------------------------- v4
+[v4]
+# Fixed cameras that can send the robot to investigate: `guardian-drive link-camera NAME --place PLACE`
+# [[v4.cameras]]
+# name = "porch"
+# place = "front_door"
+look_seconds = 8.0           # how long the robot looks on arrival before "nothing found"
+# Outdoor GPS geofence (u-blox on /dev/serial0). Polygon of [lat, lon].
+gps_port = ""
+geofence = []
+geofence_buffer_m = 5.0
+# Hardware identity: "off" | "emulated" (demo) | "sram_dump" (data/sram_dump.bin from a helper MCU)
+puf = "off"
+puf_helper_path = "data/puf_helper.json"

@@ -160,3 +160,18 @@ def test_websocket_drive_and_stop_on_disconnect(client, guardian):
         assert guardian.motors.state[0] == pytest.approx(guardian.cfg.drive.max_speed)
     time.sleep(0.2)
     assert guardian.motors.state == (0.0, 0.0)  # driver left -> robot stops
+
+
+def test_v3_nav_and_map_endpoints(client):
+    assert client.get("/api/nav").status_code == 401
+    _, csrf = login(client)
+    h = {"X-CSRF-Token": csrf}
+    nav = client.get("/api/nav").json()
+    assert "kitchen" in nav["places"] and len(nav["pose"]) == 3
+    assert client.get("/api/map.png").content[:4] == b"\x89PNG"
+    assert client.get("/api/map.json").json()["resolution"] == 0.05
+    assert client.post("/api/mission", json={"kind": "goto", "place": "kitchen"}).status_code == 403
+    assert client.post("/api/mission", json={"kind": "goto", "place": "attic"}, headers=h).status_code == 400
+    r = client.post("/api/mission", json={"kind": "goto", "place": "kitchen"}, headers=h)
+    assert r.status_code == 200 and r.json()["mission"]["kind"] == "goto"
+    assert client.post("/api/mission", json={"kind": "cancel"}, headers=h).json()["mission"] is None

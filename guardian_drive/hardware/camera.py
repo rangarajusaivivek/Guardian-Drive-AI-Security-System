@@ -198,6 +198,7 @@ class SyntheticCamera(Camera):
                  seed: int | None = None, auto_spawn: bool = True, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.heading_provider = heading_provider or (lambda: 0.0)
+        self.overlay = None  # v3: callable(frame) drawing extra world objects (e.g. the dock tag)
         self.rng = random.Random(seed)
         self.auto_spawn = auto_spawn
         self.actors: list[Actor] = []
@@ -367,6 +368,11 @@ class SyntheticCamera(Camera):
             cv2.line(frame, (cx - w // 3, y1 + int(h * 0.22)), (int(cx - w // 2 + stride / 2), y1 + int(h * 0.52)), a.shirt, max(2, w // 9))
             cv2.line(frame, (cx + w // 3, y1 + int(h * 0.22)), (int(cx + w // 2 - stride / 2), y1 + int(h * 0.52)), a.shirt, max(2, w // 9))
             cv2.circle(frame, (cx, y1 + int(h * 0.09)), max(4, int(h * 0.085)), (120, 150, 190), -1)
+        if self.overlay is not None:
+            try:
+                self.overlay(frame)
+            except Exception:
+                pass
         frame = cv2.add(frame, self._noise)
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         cv2.putText(frame, f"SIM CAM  {ts}", (10, self.height - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 220, 220), 1)

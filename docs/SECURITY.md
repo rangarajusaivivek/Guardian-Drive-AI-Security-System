@@ -69,7 +69,26 @@ The 2017-era project this replaces was an Arduino Uno plus an ESP8266 running AT
 **Honest limits of v2:**
 - If the storage key sits on the same SD card (the default), encryption protects copies and backups, not someone who steals the whole card. For real protection, supply `GUARDIAN_STORAGE_KEY` from somewhere else, such as a systemd credential or a removable key.
 - The signing key is also on the device. The chain proves that entries weren't altered by anyone who lacks that key. It can't stop someone who has root on the robot from creating new, fake entries. Hardware-backed keys (a secure element, or the PUF identity on the roadmap) would close that gap.
-- Fall detection is assistive. It has not been validated on real falls yet.
+- Fall detection is assistive. v3 measures it on a public dataset of real (staged) falls; see RESULTS section 5.
+
+### v3 and v4 additions
+
+| Risk | Control | Where |
+|---|---|---|
+| Wi-Fi jammed or internet down during a break-in | Alerts fail over to SMS (critical/high) and LoRa (all) and queue in an outbox for later delivery | `alerts_backup.py` |
+| Forged LoRa alert or "all clear" sent to the base station | Every packet carries a truncated HMAC-SHA256 tag keyed by `lora_secret`; `verify_lora` rejects altered or unsigned packets | `alerts_backup.LoraChannel`, `verify_lora` |
+| Robot stolen (picked up and carried off) | IMU detects lifting and stops the motors; alert fires even when disarmed; with GPS, a `robot_moving_while_lifted` alert carries the live position | `MotionGuard`, `hardware/gps.py` |
+| Robot drives down stairs or off a table | Cliff sensors block motion in that direction at the drive-controller level, below the navigator and manual control; a loose or failed sensor counts as a cliff | `drive.py` (`cliff`) |
+| A fake camera alert lures the robot away from where the intruder really is | Per-camera HMAC over timestamp + body, 60 s freshness window, replay cache; unknown cameras rejected; no video ever returned on that endpoint | `camera_link.py`, `POST /api/camera-alert` |
+| Cloned SD card impersonates the robot, or modified firmware | PUF-derived Ed25519 identity: the private key is re-derived at boot and never stored; `/api/attest` signs the verifier's nonce, the firmware hash and the time; `guardian-drive puf verify` checks it against the pinned public key and approved firmware hash | `security/puf.py` |
+| Sharing activity data to train models leaks a household's routine | Only aggregate statistics leave the home, with DP noise (clipping + Gaussian mechanism) and pairwise masks so the server sees only the sum of all homes | `security/federated.py` |
+| Adversarial patches / bad light blind the detector | Measured, not assumed (RESULTS section 6); sound events, the anomaly model and a second viewpoint do not depend on the detector | `benchmarks/robustness.py` |
+
+**Honest limits of v3/v4:**
+- SMS is not authenticated by the network (sender IDs can be spoofed); treat an SMS as "check the dashboard", and use LoRa with HMAC for anything automated at the base station. The LoRa tag is 32 bits and has no counter, so a captured packet can be replayed to the base station; add a sequence number if that matters.
+- The camera-link secret is shared, not public-key based: whoever holds it can dispatch the robot. Keep it on the camera only, and rotate with `link-camera` if a camera is lost.
+- The PUF is **emulated** in this repository. The attestation protocol and fuzzy extractor are real, but the security of the key on hardware depends on the SRAM source actually being unreadable by an attacker after boot.
+- The secure aggregation here has no dropout recovery (a home that disappears mid-round breaks that round), and the DP accounting is per window per round, not across many rounds.
 
 ## 4. Remote access: do it right
 
@@ -97,9 +116,9 @@ Also enable **WPA3** or **PMF (802.11w)** on your Wi-Fi if the router supports i
 ## 6. Residual risks and known limitations
 
 - **Self-signed certificate:** the first connection is trust-on-first-use, so verify the fingerprint printed by `gen-cert`. Tailscale's HTTPS certificates (`tailscale cert`) remove this.
-- **Wi-Fi jamming:** this can't be prevented in software. The robot fails safe: the watchdog stops it, and recording and detection continue locally. Alerts queue and are lost only if the queue fills.
+- **Wi-Fi jamming:** this can't be prevented in software. The robot fails safe: the watchdog stops it, and recording and detection continue locally. With a modem or LoRa module (v3), alerts still get out over a different radio band; without one, they wait in the outbox.
 - **Possible-weapon detection** relies on COCO's `knife` and `baseball bat` classes. It produces false positives and negatives and is labelled "possible ... verify visually". Never use it for automated action.
-- **AI evasion:** adversarial clothing, crawling or extreme lighting can defeat the detector. Tamper detection and the anomaly model are partial backstops, not guarantees.
+- **AI evasion:** adversarial clothing, crawling or extreme lighting can defeat the detector (measured in RESULTS section 6: a black-box patch hid 1 in 5 people; near-darkness hides almost everyone). Tamper detection, sound events and the anomaly model are partial backstops, not guarantees.
 - **Physical theft of the Pi:** the SD card is not encrypted, so snapshots and the password hash (scrypt, salted) would be exposed. Store the robot securely, or use LUKS for `data/`.
 - **Single user:** there is one shared password (now with optional 2FA) and no per-user roles yet.
 

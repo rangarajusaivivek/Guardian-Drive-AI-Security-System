@@ -1,0 +1,70 @@
+{
+  "missions": {
+    "goto_bedroom": {
+      "result": "arrived at bedroom",
+      "time_s": 36.8,
+      "loc_err_mean_m": 0.015,
+      "loc_err_max_m": 0.036,
+      "odom_err_end_m": 0.06
+    },
+    "goto_kitchen": {
+      "result": "arrived at kitchen",
+      "time_s": 17.5,
+      "loc_err_mean_m": 0.009,
+      "loc_err_max_m": 0.024,
+      "odom_err_end_m": 0.098
+    },
+    "goto_front_door": {
+      "result": "arrived at front_door",
+      "time_s": 27.5,
+      "loc_err_mean_m": 0.013,
+      "loc_err_max_m": 0.034,
+      "odom_err_end_m": 0.267
+    },
+    "goto_hallway": {
+      "result": "arrived at hallway",
+      "time_s": 22.0,
+      "loc_err_mean_m": 0.01,
+      "loc_err_max_m": 0.024,
+      "odom_err_end_m": 0.042
+    },
+    "dock": {
+      "result": "docked",
+      "time_s": 28.5,
+      "loc_err_mean_m": 0.01,
+      "loc_err_max_m": 0.022,
+      "odom_err_end_m": 0.348,
+      "docked": true
+    },
+    "undock_goto_living_room": {
+      "result": "arrived at living_room",
+      "time_s": 11.3,
+      "loc_err_mean_m": 0.015,
+      "loc_err_max_m": 0.029,
+      "odom_err_end_m": 0.185
+    },
+    "goto_bedroom_obstacle": {
+      "result": "arrived at bedroom",
+      "time_s": 31.3,
+      "loc_err_mean_m": 0.012,
+      "loc_err_max_m": 0.028,
+      "odom_err_end_m": 0.292,
+      "collision_ticks_total": 0
+    }
+  },
+  "localization": {
+    "corrections": 874,
+    "rejected": 0
+  },
+  "watchdog_stops": 0,
+  "setup": {
+    "flat_m": [
+      8,
+      6
+    ],
+    "grid_res_m": 0.05,
+    "lidar_beams": 180,
+    "max_speed": 0.6,
+    "note": "real-time simulation; true pose from SimWorld, estimate from the Navigator"
+  }
+}

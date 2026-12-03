@@ -62,11 +62,18 @@ def load_labels(path: Path) -> dict[int, str]:
     return labels
 
 
-def _load_interpreter(model_path: str, threads: int):
+def _load_interpreter(model_path: str, threads: int, accelerator: str = "cpu"):
+    """LiteRT interpreter on the CPU (XNNPACK) or a Coral Edge TPU (needs libedgetpu and an *_edgetpu model)."""
     errors = []
     for mod in ("ai_edge_litert.interpreter", "tflite_runtime.interpreter", "tensorflow.lite"):
         try:
             module = __import__(mod, fromlist=["Interpreter"])
+            if accelerator == "edgetpu":
+                import platform
+                lib = {"Linux": "libedgetpu.so.1", "Darwin": "libedgetpu.1.dylib", "Windows": "edgetpu.dll"}[
+                    platform.system()]
+                delegate = module.load_delegate(lib)
+                return module.Interpreter(model_path=model_path, experimental_delegates=[delegate])
             return module.Interpreter(model_path=model_path, num_threads=threads)
         except ImportError as exc:
             errors.append(f"{mod}: {exc}")
@@ -77,8 +84,9 @@ class TFLiteDetector:
     name = "tflite"
 
     def __init__(self, model_path: Path, labels_path: Path, min_confidence: float = 0.5,
-                 threads: int = 4, watch_labels: list[str] | None = None) -> None:
-        self.interpreter = _load_interpreter(str(model_path), threads)
+                 threads: int = 4, watch_labels: list[str] | None = None, accelerator: str = "cpu") -> None:
+        self.interpreter = _load_interpreter(str(model_path), threads, accelerator)
+        self.accelerator = accelerator
         self.interpreter.allocate_tensors()
         inp = self.interpreter.get_input_details()[0]
         self._input_index = inp["index"]
@@ -226,6 +234,16 @@ def build_detector(cfg, camera):
     if backend in ("auto", "tflite"):
         if model.is_file() and labels.is_file():
             try:
+                acc = getattr(d, "accelerator", "cpu")
+                if acc == "edgetpu":
+                    tpu = model.with_name(model.stem + "_edgetpu.tflite")
+                    if tpu.is_file():
+                        try:
+                            return TFLiteDetector(tpu, labels, d.min_confidence, d.threads, d.watch_labels, "edgetpu")
+                        except Exception as exc:
+                            log.warning("Coral Edge TPU unavailable (%s) - using the CPU", exc)
+                    else:
+                        log.warning("No Edge TPU model at %s - run download-model --edgetpu", tpu)
                 return TFLiteDetector(model, labels, d.min_confidence, d.threads, d.watch_labels)
             except Exception as exc:
                 if backend == "tflite":
